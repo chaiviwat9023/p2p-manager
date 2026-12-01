@@ -1,0 +1,16 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+
+# OS files
+.DS_Store
+
+# Local databases & backups
+*.db
+*.db-wal
+*.db-shm
+*.zip
+
+# Environment files
+.env*
