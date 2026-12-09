@@ -5,6 +5,7 @@ import type {
   ProductCatalogEntry,
   RawSaleLine,
   ResolvedSaleLine,
+  SkuAliasMatchType,
   SkuAliasRule,
   StockSkuEntry,
   TimeGranularity,
@@ -105,7 +106,7 @@ export function computeNetUnits(
 
 function makeSkuAliasKey(
   channel: string | null,
-  matchType: 'seller_sku' | 'product_name',
+  matchType: SkuAliasMatchType,
   rawValueNorm: string,
 ): string {
   const channelKey = channel == null ? '*' : normalizeMatchKey(channel);
@@ -451,19 +452,23 @@ export function getPeriodBucketKey(
   if (!parsed) return '';
 
   const { year, month, day } = parsed;
-  if (granularity === 'day') {
-    return `${pad4(year)}-${pad2(month)}-${pad2(day)}`;
+  switch (granularity) {
+    case 'day':
+      return `${pad4(year)}-${pad2(month)}-${pad2(day)}`;
+    case 'month':
+      return `${pad4(year)}-${pad2(month)}`;
+    case 'week': {
+      // Monday-start week key via pure UTC integer arithmetic
+      const utcDate = new Date(Date.UTC(year, month - 1, day));
+      const daysSinceMonday = (utcDate.getUTCDay() + 6) % 7;
+      const monday = new Date(Date.UTC(year, month - 1, day - daysSinceMonday));
+      return `${pad4(monday.getUTCFullYear())}-${pad2(monday.getUTCMonth() + 1)}-${pad2(monday.getUTCDate())}`;
+    }
+    default: {
+      const _exhaustive: never = granularity;
+      return _exhaustive;
+    }
   }
-
-  if (granularity === 'month') {
-    return `${pad4(year)}-${pad2(month)}`;
-  }
-
-  // Monday-start week key via pure UTC integer arithmetic
-  const utcDate = new Date(Date.UTC(year, month - 1, day));
-  const daysSinceMonday = (utcDate.getUTCDay() + 6) % 7;
-  const monday = new Date(Date.UTC(year, month - 1, day - daysSinceMonday));
-  return `${pad4(monday.getUTCFullYear())}-${pad2(monday.getUTCMonth() + 1)}-${pad2(monday.getUTCDate())}`;
 }
 
 /**
@@ -476,34 +481,42 @@ export function formatPeriodBucketLabel(
   const trimmed = (key ?? '').trim();
   if (trimmed.length === 0) return '';
 
-  if (granularity === 'month') {
-    const match = ISO_MONTH_KEY_RE.exec(trimmed);
-    if (!match) return trimmed;
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    if (month < 1 || month > 12) return trimmed;
-    return `${THAI_SHORT_MONTHS[month - 1]} ${year}`;
-  }
+  switch (granularity) {
+    case 'month': {
+      const match = ISO_MONTH_KEY_RE.exec(trimmed);
+      if (!match) return trimmed;
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      if (month < 1 || month > 12) return trimmed;
+      return `${THAI_SHORT_MONTHS[month - 1]} ${year}`;
+    }
+    case 'day': {
+      const parsed = parseIsoCalendarDate(trimmed);
+      if (!parsed) return trimmed;
+      const { year, month, day } = parsed;
+      return `${day} ${THAI_SHORT_MONTHS[month - 1]} ${year}`;
+    }
+    case 'week': {
+      const parsed = parseIsoCalendarDate(trimmed);
+      if (!parsed) return trimmed;
+      const { year, month, day } = parsed;
+      // Week range: Monday (key) through Sunday (+6 days)
+      const end = new Date(Date.UTC(year, month - 1, day + 6));
+      const endYear = end.getUTCFullYear();
+      const endMonth = end.getUTCMonth() + 1;
+      const endDay = end.getUTCDate();
 
-  const parsed = parseIsoCalendarDate(trimmed);
-  if (!parsed) return trimmed;
-
-  const { year, month, day } = parsed;
-  if (granularity === 'day') {
-    return `${day} ${THAI_SHORT_MONTHS[month - 1]} ${year}`;
+      if (year === endYear && month === endMonth) {
+        return `${day}–${endDay} ${THAI_SHORT_MONTHS[month - 1]} ${year}`;
+      }
+      if (year === endYear) {
+        return `${day} ${THAI_SHORT_MONTHS[month - 1]}–${endDay} ${THAI_SHORT_MONTHS[endMonth - 1]} ${year}`;
+      }
+      return `${day} ${THAI_SHORT_MONTHS[month - 1]} ${year}–${endDay} ${THAI_SHORT_MONTHS[endMonth - 1]} ${endYear}`;
+    }
+    default: {
+      const _exhaustive: never = granularity;
+      return _exhaustive;
+    }
   }
-
-  // Week range: Monday (key) through Sunday (+6 days)
-  const end = new Date(Date.UTC(year, month - 1, day + 6));
-  const endYear = end.getUTCFullYear();
-  const endMonth = end.getUTCMonth() + 1;
-  const endDay = end.getUTCDate();
-
-  if (year === endYear && month === endMonth) {
-    return `${day}–${endDay} ${THAI_SHORT_MONTHS[month - 1]} ${year}`;
-  }
-  if (year === endYear) {
-    return `${day} ${THAI_SHORT_MONTHS[month - 1]}–${endDay} ${THAI_SHORT_MONTHS[endMonth - 1]} ${year}`;
-  }
-  return `${day} ${THAI_SHORT_MONTHS[month - 1]} ${year}–${endDay} ${THAI_SHORT_MONTHS[endMonth - 1]} ${endYear}`;
 }

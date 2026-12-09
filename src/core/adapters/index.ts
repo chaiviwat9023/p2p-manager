@@ -17,7 +17,6 @@ export {
 } from './tiktok';
 export {
   areWhitelistedCellsBlank,
-  assertRequiredHeaders,
   buildHeaderColumnMap,
   computeDeterministicLineKey,
   loadXlsxWorkbook,
@@ -25,8 +24,10 @@ export {
   readCellNumber,
   readCellText,
   readNonNegativeInt,
+  resolveRequiredColumns,
   unwrapCellValue,
   type MarketplaceSheetConfig,
+  type ResolvedRequiredColumns,
 } from './helpers';
 
 /**
@@ -41,5 +42,9 @@ export async function parseMarketplaceWorkbook(
       return parseShopeeWorkbook(buffer);
     case 'TikTok':
       return parseTikTokWorkbook(buffer);
+    default: {
+      const _exhaustive: never = channel;
+      return _exhaustive;
+    }
   }
 }

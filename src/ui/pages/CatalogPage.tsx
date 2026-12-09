@@ -1238,7 +1238,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 onChange={(e) =>
                   setProductForm((prev) => ({
                     ...prev,
-                    status: e.target.value as ProductStatus,
+                    status: e.target.value === 'inactive' ? 'inactive' : 'active',
                   }))
                 }
                 className="wb-input"
@@ -1468,7 +1468,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 onChange={(e) =>
                   setSkuForm((prev) => ({
                     ...prev,
-                    status: e.target.value as ProductStatus,
+                    status: e.target.value === 'inactive' ? 'inactive' : 'active',
                   }))
                 }
                 className="wb-input"

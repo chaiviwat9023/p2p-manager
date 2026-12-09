@@ -1,5 +1,17 @@
 export type MarketplaceChannel = 'Shopee' | 'TikTok';
 
+export type ProductStatus = 'active' | 'inactive';
+
+export type SkuAliasMatchType = 'seller_sku' | 'product_name';
+
+export function isMarketplaceChannel(value: string): value is MarketplaceChannel {
+  return value === 'Shopee' || value === 'TikTok';
+}
+
+export function isSkuAliasMatchType(value: string): value is SkuAliasMatchType {
+  return value === 'seller_sku' || value === 'product_name';
+}
+
 export type AttentionIssueType = 'unmatched_sku' | 'missing_cost';
 
 export type TimeGranularity = 'day' | 'week' | 'month';
@@ -34,7 +46,7 @@ export interface ProductCatalogEntry {
   name: string;
   unit_cost: number | null;
   sale_price: number | null;
-  status: 'active' | 'inactive';
+  status: ProductStatus;
 }
 
 export interface StockSkuEntry {
@@ -42,13 +54,13 @@ export interface StockSkuEntry {
   product_id: number;
   color: string;
   sku_code: string;
-  status: 'active' | 'inactive';
+  status: ProductStatus;
 }
 
 export interface SkuAliasRule {
   id?: number;
   channel: string | null;
-  match_type: 'seller_sku' | 'product_name';
+  match_type: SkuAliasMatchType;
   raw_value_norm: string;
   stock_sku_id: number;
 }

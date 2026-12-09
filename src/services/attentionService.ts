@@ -2,9 +2,9 @@ import {
   normalizeMatchKey,
   normalizePattern,
   resolveSaleLines,
-  type MarketplaceChannel,
   type RawSaleLine,
 } from '../core';
+import { isMarketplaceChannel } from '../core/types';
 import {
   assignSaleLineStockSku,
   createProduct,
@@ -88,8 +88,13 @@ export interface UpdateProductCostResult {
 }
 
 function toRawSaleLine(row: SaleLineRow): RawSaleLine {
+  if (!isMarketplaceChannel(row.channel)) {
+    throw new Error(
+      `Unsupported marketplace channel "${row.channel}" for sale_line id=${row.id}`,
+    );
+  }
   return {
-    channel: row.channel as MarketplaceChannel,
+    channel: row.channel,
     order_id: row.order_id,
     line_key: row.line_key,
     external_line_id: row.external_line_id,
@@ -161,16 +166,32 @@ export async function reResolveAllUnresolvedLines(
     };
   }
 
-  const rawLines = unresolvedLines.map(toRawSaleLine);
-  const { resolved } = resolveSaleLines(rawLines, ctx);
-
+  const marketplaceLines: SaleLineRow[] = [];
+  const rawLines: RawSaleLine[] = [];
   const productById = new Map(ctx.products.map((p) => [p.id, p]));
-  let skuUpdatedCount = 0;
-  let costSyncedCount = 0;
   const productsNeedingCostSync = new Set<number>();
 
-  for (let i = 0; i < unresolvedLines.length; i++) {
-    const line = unresolvedLines[i];
+  for (const line of unresolvedLines) {
+    if (isMarketplaceChannel(line.channel)) {
+      marketplaceLines.push(line);
+      rawLines.push(toRawSaleLine(line));
+    } else if (
+      line.product_id !== null &&
+      line.unit_cost_snapshot === null &&
+      productById.get(line.product_id)?.unit_cost != null
+    ) {
+      productsNeedingCostSync.add(line.product_id);
+    }
+  }
+
+  const { resolved } =
+    rawLines.length > 0 ? resolveSaleLines(rawLines, ctx) : { resolved: [] };
+
+  let skuUpdatedCount = 0;
+  let costSyncedCount = 0;
+
+  for (let i = 0; i < marketplaceLines.length; i++) {
+    const line = marketplaceLines[i];
     const matched = resolved[i];
 
     if (

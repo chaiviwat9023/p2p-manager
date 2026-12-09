@@ -27,6 +27,7 @@ import {
   pickXlsxFile,
   previewMarketplaceImport,
   quickAddProductSkuAndResolve,
+  reResolveAllUnresolvedLines,
   removeStockSkuImage,
   resizeImageToWebP,
   resolveImageUrl,
@@ -515,6 +516,84 @@ describe('src/services integration (node:sqlite + ExcelJS)', () => {
 
       const summaryAfterNewImport = await getDashboardSummary({}, db);
       expect(summaryAfterNewImport.total_cogs).toBe(610 + 150);
+    });
+
+    it('skips non-marketplace channel rows cleanly during reResolveAllUnresolvedLines while resolving Shopee/TikTok lines', async () => {
+      const product = await createProduct(
+        {
+          product_code: '3941',
+          pattern: 'ช้าง',
+          name: 'กางเกงช้าง',
+          unit_cost: 80,
+          sale_price: 199,
+        },
+        db,
+      );
+      const skuBlack = await createStockSku(
+        { product_id: product.id, color: 'ดำ' },
+        db,
+      );
+
+      // Insert an unresolved non-marketplace (Facebook) sale line directly
+      const fbBatch = await db.importBatchTx({
+        channel: 'Facebook',
+        period_label: '2026-05',
+        affects_stock: false,
+        lines: [
+          {
+            order_id: 'FB-9001',
+            line_key: 'fb-line-1',
+            order_date: '2026-05-12',
+            order_status_raw: 'สำเร็จแล้ว',
+            is_cancelled: 0,
+            seller_sku_raw: '3941-ช้าง-ดำ',
+            product_name_raw: 'กางเกงช้าง',
+            variation_raw: 'ดำ',
+            quantity: 1,
+            returned_qty: 0,
+            net_quantity: 1,
+            product_id: null,
+            stock_sku_id: null,
+            unit_cost_snapshot: null,
+          },
+        ],
+      });
+
+      // Insert an unresolved Shopee sale line that can be auto-matched
+      const spBatch = await db.importBatchTx({
+        channel: 'Shopee',
+        period_label: '2026-05',
+        affects_stock: true,
+        lines: [
+          {
+            order_id: 'SP-9001',
+            line_key: 'sp-line-1',
+            order_date: '2026-05-12',
+            order_status_raw: 'สำเร็จแล้ว',
+            is_cancelled: 0,
+            seller_sku_raw: '3941-ช้าง-ดำ',
+            product_name_raw: 'กางเกงช้าง',
+            variation_raw: 'ดำ',
+            quantity: 2,
+            returned_qty: 0,
+            net_quantity: 2,
+            product_id: null,
+            stock_sku_id: null,
+            unit_cost_snapshot: null,
+          },
+        ],
+      });
+
+      const rematch = await reResolveAllUnresolvedLines(db);
+      expect(rematch.scannedCount).toBe(2);
+      expect(rematch.skuUpdatedCount).toBe(1);
+
+      const fbLines = await listSaleLinesByBatch(fbBatch.batch_id, db);
+      expect(fbLines[0].stock_sku_id).toBeNull();
+
+      const spLines = await listSaleLinesByBatch(spBatch.batch_id, db);
+      expect(spLines[0].stock_sku_id).toBe(skuBlack.id);
+      expect(spLines[0].unit_cost_snapshot).toBe(80);
     });
   });
 

@@ -190,6 +190,16 @@ function joinAppDataPath(appDataDir: string, relPath: string): string {
 }
 
 /**
+ * Returns true when running inside the Tauri desktop WebView runtime.
+ */
+export function isTauriRuntime(): boolean {
+  return (
+    isTauri() ||
+    (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)
+  );
+}
+
+/**
  * Resolves a stored relative image path (`images/sku_42.webp`) to a Tauri asset URL.
  * Returns `null` when no image path is set or when running outside Tauri.
  */
@@ -202,12 +212,7 @@ export function resolveImageUrl(
   const trimmedDir = appDataDir.trim();
   if (trimmedRel.length === 0 || trimmedDir.length === 0) return null;
 
-  const hasConvertFileSrc =
-    typeof window !== 'undefined' &&
-    typeof (window as unknown as { __TAURI_INTERNALS__?: { convertFileSrc?: unknown } })
-      .__TAURI_INTERNALS__?.convertFileSrc === 'function';
-
-  if (!isTauri() && !hasConvertFileSrc) {
+  if (!isTauriRuntime()) {
     return null;
   }
 

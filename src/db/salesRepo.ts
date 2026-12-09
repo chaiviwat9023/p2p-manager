@@ -2,15 +2,7 @@ import type { AttentionIssueType } from '../core/types';
 import { dbClient, type DbClient } from './client';
 import type { AttentionLineRow, ImportBatchRow, SaleLineRow } from './types';
 
-interface RawAttentionRow extends SaleLineRow {
-  product_code: string | null;
-  pattern: string | null;
-  product_name: string | null;
-  unit_cost: number | null;
-  sale_price: number | null;
-  sku_code: string | null;
-  color: string | null;
-}
+type RawAttentionRow = Omit<AttentionLineRow, 'issues'>;
 
 function computeAttentionIssues(row: RawAttentionRow): AttentionIssueType[] {
   if (row.is_cancelled !== 0 || row.net_quantity <= 0) {

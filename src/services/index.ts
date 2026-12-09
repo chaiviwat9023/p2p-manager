@@ -23,6 +23,7 @@ export {
 } from './attentionService';
 
 export {
+  isTauriRuntime,
   removeStockSkuImage,
   resizeImageToWebP,
   resolveImageUrl,

@@ -37,24 +37,23 @@ export function unwrapCellValue(value: unknown): unknown {
   if (value instanceof Date) return value;
 
   if (typeof value === 'object') {
-    const obj = value as Record<string, unknown>;
-    if ('error' in obj) {
+    if ('error' in value) {
       return null;
     }
-    if ('richText' in obj && Array.isArray(obj.richText)) {
-      return obj.richText
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return value.richText
         .map((segment) =>
           segment && typeof segment === 'object' && 'text' in segment
-            ? String((segment as { text: unknown }).text ?? '')
+            ? String(segment.text ?? '')
             : '',
         )
         .join('');
     }
-    if ('result' in obj) {
-      return obj.result === undefined ? null : unwrapCellValue(obj.result);
+    if ('result' in value) {
+      return value.result === undefined ? null : unwrapCellValue(value.result);
     }
-    if ('text' in obj && typeof obj.text === 'string') {
-      return obj.text;
+    if ('text' in value && typeof value.text === 'string') {
+      return value.text;
     }
   }
 
@@ -139,8 +138,8 @@ export async function loadXlsxWorkbook(
     throw new Error('Cannot parse empty workbook buffer.');
   }
   const workbook = new ExcelJS.Workbook();
-  const payload = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  await workbook.xlsx.load(payload as unknown as ExcelJS.Buffer);
+  const payload = buffer instanceof ArrayBuffer ? buffer : buffer.slice().buffer;
+  await workbook.xlsx.load(payload);
   return workbook;
 }
 
@@ -160,21 +159,66 @@ export function buildHeaderColumnMap(headerRow: ExcelJS.Row): Map<string, number
   return map;
 }
 
+export interface ResolvedRequiredColumns {
+  orderId: number;
+  orderStatus: number;
+  sellerSku: number;
+  productName: number;
+  variation: number;
+  quantity: number;
+  returnedQty: number;
+}
+
 /**
- * Ensures all required column headers exist on the target worksheet.
+ * Resolves all required column headers to their 1-based column indices,
+ * throwing a descriptive error if any required header is missing.
  */
-export function assertRequiredHeaders(
+export function resolveRequiredColumns(
   headerMap: Map<string, number>,
-  requiredHeaders: readonly string[],
+  requiredHeaders: MarketplaceSheetConfig['requiredHeaders'],
   sheetName: string,
   channel: MarketplaceChannel,
-): void {
-  const missing = requiredHeaders.filter((header) => !headerMap.has(header));
-  if (missing.length > 0) {
+): ResolvedRequiredColumns {
+  const orderId = headerMap.get(requiredHeaders.orderId);
+  const orderStatus = headerMap.get(requiredHeaders.orderStatus);
+  const sellerSku = headerMap.get(requiredHeaders.sellerSku);
+  const productName = headerMap.get(requiredHeaders.productName);
+  const variation = headerMap.get(requiredHeaders.variation);
+  const quantity = headerMap.get(requiredHeaders.quantity);
+  const returnedQty = headerMap.get(requiredHeaders.returnedQty);
+
+  const missing: string[] = [];
+  if (orderId === undefined) missing.push(requiredHeaders.orderId);
+  if (orderStatus === undefined) missing.push(requiredHeaders.orderStatus);
+  if (sellerSku === undefined) missing.push(requiredHeaders.sellerSku);
+  if (productName === undefined) missing.push(requiredHeaders.productName);
+  if (variation === undefined) missing.push(requiredHeaders.variation);
+  if (quantity === undefined) missing.push(requiredHeaders.quantity);
+  if (returnedQty === undefined) missing.push(requiredHeaders.returnedQty);
+
+  if (
+    orderId === undefined ||
+    orderStatus === undefined ||
+    sellerSku === undefined ||
+    productName === undefined ||
+    variation === undefined ||
+    quantity === undefined ||
+    returnedQty === undefined
+  ) {
     throw new Error(
       `Invalid ${channel} workbook: missing required column(s) in sheet "${sheetName}": ${missing.join(', ')}`,
     );
   }
+
+  return {
+    orderId,
+    orderStatus,
+    sellerSku,
+    productName,
+    variation,
+    quantity,
+    returnedQty,
+  };
 }
 
 /**
@@ -238,28 +282,15 @@ export async function parseMarketplaceWorksheet(
   const headerMap = buildHeaderColumnMap(headerRow);
   const req = config.requiredHeaders;
 
-  assertRequiredHeaders(
-    headerMap,
-    [
-      req.orderId,
-      req.orderStatus,
-      req.sellerSku,
-      req.productName,
-      req.variation,
-      req.quantity,
-      req.returnedQty,
-    ],
-    config.sheetName,
-    config.channel,
-  );
-
-  const orderIdCol = headerMap.get(req.orderId)!;
-  const orderStatusCol = headerMap.get(req.orderStatus)!;
-  const sellerSkuCol = headerMap.get(req.sellerSku)!;
-  const productNameCol = headerMap.get(req.productName)!;
-  const variationCol = headerMap.get(req.variation)!;
-  const quantityCol = headerMap.get(req.quantity)!;
-  const returnedQtyCol = headerMap.get(req.returnedQty)!;
+  const {
+    orderId: orderIdCol,
+    orderStatus: orderStatusCol,
+    sellerSku: sellerSkuCol,
+    productName: productNameCol,
+    variation: variationCol,
+    quantity: quantityCol,
+    returnedQty: returnedQtyCol,
+  } = resolveRequiredColumns(headerMap, req, config.sheetName, config.channel);
 
   const orderDateCol = config.optionalHeaders.orderDate
     ? headerMap.get(config.optionalHeaders.orderDate)

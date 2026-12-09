@@ -19,6 +19,7 @@ import {
   normalizePattern,
   type AttentionIssueType,
 } from '../../core';
+import { isSkuAliasMatchType } from '../../core/types';
 import {
   addColor,
   addPattern,
@@ -38,7 +39,10 @@ import {
   quickAddProductSkuAndResolve,
   reResolveAllUnresolvedLines,
   updateProductCostAndResolve,
+  type AssignLineToStockSkuInput,
+  type QuickAddProductSkuInput,
   type ReResolveResult,
+  type UpdateProductCostInput,
 } from '../../services';
 import {
   Badge,
@@ -92,15 +96,7 @@ interface AssignStockSkuFormProps {
   row: AttentionLineRow;
   stockSkus: StockSkuWithProduct[];
   onSwitchToQuickAdd: () => void;
-  onSubmit: (payload: {
-    lineId: number;
-    stockSkuId: number;
-    saveSkuAlias: boolean;
-    aliasMatchType: SkuAliasMatchType;
-    channelScope: string | null;
-    sellerSkuRaw: string | null;
-    productNameRaw: string | null;
-  }) => Promise<void>;
+  onSubmit: (payload: AssignLineToStockSkuInput) => Promise<void>;
 }
 
 function AssignStockSkuForm({
@@ -412,22 +408,7 @@ interface QuickAddSkuFormProps {
   onSwitchToAssign: () => void;
   onAddPattern: (name: string) => Promise<string>;
   onAddColor: (name: string) => Promise<string>;
-  onQuickAdd: (payload: {
-    lineId: number;
-    product_code: string;
-    pattern: string;
-    name: string;
-    color: string;
-    unit_cost: number;
-    sale_price: number | null;
-    sku_code?: string;
-    is_custom_sku: boolean;
-    saveSkuAlias: boolean;
-    aliasMatchType: SkuAliasMatchType;
-    channelScope: string | null;
-    sellerSkuRaw: string | null;
-    productNameRaw: string | null;
-  }) => Promise<void>;
+  onQuickAdd: (payload: QuickAddProductSkuInput) => Promise<void>;
 }
 
 function QuickAddSkuForm({
@@ -847,7 +828,11 @@ function QuickAddSkuForm({
               <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
                 <select
                   value={matchType}
-                  onChange={(e) => setMatchType(e.target.value as SkuAliasMatchType)}
+                  onChange={(e) => {
+                    if (isSkuAliasMatchType(e.target.value)) {
+                      setMatchType(e.target.value);
+                    }
+                  }}
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800"
                 >
                   {hasSellerSku && <option value="seller_sku">Seller SKU</option>}
@@ -855,7 +840,9 @@ function QuickAddSkuForm({
                 </select>
                 <select
                   value={channelScope}
-                  onChange={(e) => setChannelScope(e.target.value as 'channel' | 'all')}
+                  onChange={(e) =>
+                    setChannelScope(e.target.value === 'all' ? 'all' : 'channel')
+                  }
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800"
                 >
                   <option value="channel">เฉพาะ {row.channel}</option>
@@ -876,11 +863,7 @@ function QuickAddSkuForm({
 
 interface MissingCostFormProps {
   row: AttentionLineRow;
-  onSubmit: (payload: {
-    productId: number;
-    unit_cost: number;
-    sale_price: number | null;
-  }) => Promise<void>;
+  onSubmit: (payload: UpdateProductCostInput) => Promise<void>;
 }
 
 function MissingCostForm({ row, onSubmit }: MissingCostFormProps) {
@@ -1186,15 +1169,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
     }
   };
 
-  const handleAssignStockSku = async (payload: {
-    lineId: number;
-    stockSkuId: number;
-    saveSkuAlias: boolean;
-    aliasMatchType: SkuAliasMatchType;
-    channelScope: string | null;
-    sellerSkuRaw: string | null;
-    productNameRaw: string | null;
-  }) => {
+  const handleAssignStockSku = async (payload: AssignLineToStockSkuInput) => {
     setErrorMsg(null);
     setStatusMsg(null);
     const result = await assignLineToStockSku(payload);
@@ -1207,22 +1182,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
     setStatusMsg(formatRematchSummary(base, result.rematch));
   };
 
-  const handleQuickAddSku = async (payload: {
-    lineId: number;
-    product_code: string;
-    pattern: string;
-    name: string;
-    color: string;
-    unit_cost: number;
-    sale_price: number | null;
-    sku_code?: string;
-    is_custom_sku: boolean;
-    saveSkuAlias: boolean;
-    aliasMatchType: SkuAliasMatchType;
-    channelScope: string | null;
-    sellerSkuRaw: string | null;
-    productNameRaw: string | null;
-  }) => {
+  const handleQuickAddSku = async (payload: QuickAddProductSkuInput) => {
     setErrorMsg(null);
     setStatusMsg(null);
     const result = await quickAddProductSkuAndResolve(payload);
@@ -1233,11 +1193,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
     setStatusMsg(formatRematchSummary(base, result.rematch));
   };
 
-  const handleUpdateMissingCost = async (payload: {
-    productId: number;
-    unit_cost: number;
-    sale_price: number | null;
-  }) => {
+  const handleUpdateMissingCost = async (payload: UpdateProductCostInput) => {
     setErrorMsg(null);
     setStatusMsg(null);
     const result = await updateProductCostAndResolve(payload);

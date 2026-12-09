@@ -21,6 +21,7 @@ import {
 } from '../../db';
 import {
   commitMarketplaceImport,
+  isTauriRuntime,
   pickXlsxFile,
   previewMarketplaceImport,
   rollbackImportBatch,
@@ -56,10 +57,6 @@ function getDefaultPeriodLabel(): string {
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   return `${yyyy}-${mm}`;
-}
-
-function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
 function formatNumber(value: number): string {

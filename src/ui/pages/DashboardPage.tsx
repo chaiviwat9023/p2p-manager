@@ -98,6 +98,10 @@ function getPresetRange(preset: DatePresetKey): DateRange {
     }
     case 'all':
       return { startDate: '', endDate: '' };
+    default: {
+      const _exhaustive: never = preset;
+      return _exhaustive;
+    }
   }
 }
 

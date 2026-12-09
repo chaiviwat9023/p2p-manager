@@ -1,16 +1,17 @@
+import type { ProductAggregation } from '../core/engine';
 import type {
   AttentionIssueType,
+  ProductStatus,
+  SkuAliasMatchType,
   TimeGranularity,
   TimeSeriesPoint,
 } from '../core/types';
 
-export type ProductStatus = 'active' | 'inactive';
+export type { ProductStatus, SkuAliasMatchType };
 
 export type MovementType = 'ยกมา' | 'รับเข้า' | 'ขาย' | 'ปรับลด';
 
 export type ImportSourceType = 'xlsx_upload' | 'api_sync';
-
-export type SkuAliasMatchType = 'seller_sku' | 'product_name';
 
 export interface ChannelRow {
   name: string;
@@ -177,16 +178,7 @@ export interface AttentionLineRow extends SaleLineRow {
 
 export type DashboardTimeSeriesRow = TimeSeriesPoint;
 
-export interface DashboardProductRow {
-  product_id: number | null;
-  product_code: string | null;
-  pattern: string;
-  product_name: string;
-  net_units_sold: number;
-  cogs: number;
-  estimated_revenue: number;
-  unresolved_cost_lines: number;
-}
+export type DashboardProductRow = ProductAggregation;
 
 export interface DashboardChannelRow {
   channel: string;
@@ -283,15 +275,7 @@ export interface CreateProductInput {
   note?: string;
 }
 
-export interface UpdateProductInput {
-  product_code?: string;
-  pattern?: string;
-  name?: string;
-  unit_cost?: number | null;
-  sale_price?: number | null;
-  status?: ProductStatus;
-  note?: string;
-}
+export type UpdateProductInput = Partial<CreateProductInput>;
 
 export interface CreateStockSkuInput {
   product_id: number;
@@ -304,15 +288,7 @@ export interface CreateStockSkuInput {
   note?: string;
 }
 
-export interface UpdateStockSkuInput {
-  color?: string;
-  sku_code?: string;
-  is_custom_sku?: boolean;
-  image_rel_path?: string | null;
-  low_stock_threshold?: number;
-  status?: ProductStatus;
-  note?: string;
-}
+export type UpdateStockSkuInput = Partial<Omit<CreateStockSkuInput, 'product_id'>>;
 
 export interface RecordStockMovementInput {
   stock_sku_id: number;
