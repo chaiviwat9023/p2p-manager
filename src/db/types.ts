@@ -1,14 +1,12 @@
-import type { AttentionIssueType } from '../core/types';
+import type {
+  AttentionIssueType,
+  TimeGranularity,
+  TimeSeriesPoint,
+} from '../core/types';
 
 export type ProductStatus = 'active' | 'inactive';
 
-export type MovementType =
-  | 'ยกมา'
-  | 'ผลิต'
-  | 'ขาย'
-  | 'คืน'
-  | 'ปรับเพิ่ม'
-  | 'ปรับลด';
+export type MovementType = 'ยกมา' | 'รับเข้า' | 'ขาย' | 'ปรับลด';
 
 export type ImportSourceType = 'xlsx_upload' | 'api_sync';
 
@@ -45,6 +43,9 @@ export interface StockSkuRow {
   id: number;
   product_id: number;
   color: string;
+  sku_code: string;
+  sku_code_norm: string;
+  is_custom_sku: number;
   image_rel_path: string | null;
   low_stock_threshold: number;
   status: ProductStatus;
@@ -67,14 +68,7 @@ export interface SkuAliasRow {
   channel: string | null;
   match_type: SkuAliasMatchType;
   raw_value_norm: string;
-  product_id: number;
-  created_at: string;
-}
-
-export interface ColorAliasRow {
-  id: number;
-  raw_variation_norm: string;
-  color: string;
+  stock_sku_id: number;
   created_at: string;
 }
 
@@ -103,16 +97,13 @@ export interface SaleLineRow {
   seller_sku_raw: string | null;
   product_name_raw: string;
   variation_raw: string | null;
-  parsed_code: string | null;
-  parsed_pattern: string;
   quantity: number;
   returned_qty: number;
   net_quantity: number;
   product_id: number | null;
   stock_sku_id: number | null;
   unit_cost_snapshot: number | null;
-  manual_product_override: number;
-  manual_color_override: number;
+  manual_override: number;
   net_revenue: number | null;
   platform_fees: number | null;
   currency: string;
@@ -147,6 +138,8 @@ export interface StockLedgerEntryRow {
   pattern: string;
   product_name: string;
   color: string;
+  sku_code: string;
+  is_custom_sku: number;
   image_rel_path: string | null;
   voided_at: string | null;
 }
@@ -157,6 +150,8 @@ export interface CurrentStockRow {
   product_code: string;
   pattern: string;
   color: string;
+  sku_code: string;
+  is_custom_sku: number;
   low_stock_threshold: number;
   current_stock: number;
   last_opening_at: string | null;
@@ -169,23 +164,18 @@ export interface CurrentStockRow {
   product_status: ProductStatus;
 }
 
-export interface UnallocatedColorWarning {
-  product_id: number;
-  product_code: string;
-  pattern: string;
-  product_name: string;
-  line_count: number;
-  unallocated_units: number;
-}
-
 export interface AttentionLineRow extends SaleLineRow {
   product_code: string | null;
   pattern: string | null;
   product_name: string | null;
   unit_cost: number | null;
   sale_price: number | null;
+  sku_code: string | null;
+  color: string | null;
   issues: AttentionIssueType[];
 }
+
+export type DashboardTimeSeriesRow = TimeSeriesPoint;
 
 export interface DashboardProductRow {
   product_id: number | null;
@@ -196,7 +186,6 @@ export interface DashboardProductRow {
   cogs: number;
   estimated_revenue: number;
   unresolved_cost_lines: number;
-  unmatched_color_units: number;
 }
 
 export interface DashboardChannelRow {
@@ -205,7 +194,6 @@ export interface DashboardChannelRow {
   cogs: number;
   estimated_revenue: number;
   unresolved_cost_lines: number;
-  unmatched_color_units: number;
 }
 
 export interface DashboardSummary {
@@ -213,7 +201,7 @@ export interface DashboardSummary {
   total_cogs: number;
   total_estimated_revenue: number;
   unresolved_cost_lines: number;
-  unmatched_color_units: number;
+  by_period: DashboardTimeSeriesRow[];
   by_product: DashboardProductRow[];
   by_channel: DashboardChannelRow[];
 }
@@ -222,6 +210,7 @@ export interface DashboardFilter {
   startDate?: string;
   endDate?: string;
   channel?: string;
+  granularity?: TimeGranularity;
 }
 
 export interface ImportSaleLineInput {
@@ -234,16 +223,13 @@ export interface ImportSaleLineInput {
   seller_sku_raw: string | null;
   product_name_raw: string;
   variation_raw: string | null;
-  parsed_code: string | null;
-  parsed_pattern: string;
   quantity: number;
   returned_qty: number;
   net_quantity: number;
   product_id: number | null;
   stock_sku_id: number | null;
   unit_cost_snapshot: number | null;
-  manual_product_override?: number | boolean;
-  manual_color_override?: number | boolean;
+  manual_override?: number | boolean;
   net_revenue?: number | null;
   platform_fees?: number | null;
   currency?: string;
@@ -310,6 +296,8 @@ export interface UpdateProductInput {
 export interface CreateStockSkuInput {
   product_id: number;
   color: string;
+  sku_code?: string;
+  is_custom_sku?: boolean;
   image_rel_path?: string | null;
   low_stock_threshold?: number;
   status?: ProductStatus;
@@ -318,6 +306,8 @@ export interface CreateStockSkuInput {
 
 export interface UpdateStockSkuInput {
   color?: string;
+  sku_code?: string;
+  is_custom_sku?: boolean;
   image_rel_path?: string | null;
   low_stock_threshold?: number;
   status?: ProductStatus;

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   Boxes,
+  CheckCircle2,
   FileSpreadsheet,
   Package,
   Settings,
@@ -30,42 +31,62 @@ interface NavItem {
   icon: typeof BarChart3;
 }
 
-const NAV_ITEMS: NavItem[] = [
+interface NavGroup {
+  title: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
   {
-    key: 'dashboard',
-    label: 'ภาพรวมยอดขายและต้นทุน',
-    sublabel: 'COGS & Estimated Revenue',
-    icon: BarChart3,
+    title: 'ภาพรวมและคลังสินค้า',
+    items: [
+      {
+        key: 'dashboard',
+        label: 'ภาพรวมยอดขายและต้นทุน',
+        sublabel: 'COGS & Analytics',
+        icon: BarChart3,
+      },
+      {
+        key: 'catalog',
+        label: 'รายการสินค้า',
+        sublabel: 'Catalog & Attributes',
+        icon: Package,
+      },
+      {
+        key: 'stock',
+        label: 'สต็อกสินค้า',
+        sublabel: 'Stock & Ledger',
+        icon: Boxes,
+      },
+    ],
   },
   {
-    key: 'catalog',
-    label: 'รายการสินค้าและรูปภาพ',
-    sublabel: 'Products & Stock SKUs',
-    icon: Package,
+    title: 'นำเข้าและตรวจสอบ',
+    items: [
+      {
+        key: 'import',
+        label: 'นำเข้าไฟล์ขาย',
+        sublabel: 'Shopee / TikTok (.xlsx)',
+        icon: FileSpreadsheet,
+      },
+      {
+        key: 'attention',
+        label: 'รายการรอตรวจสอบ',
+        sublabel: 'Needs Attention & Aliases',
+        icon: AlertTriangle,
+      },
+    ],
   },
   {
-    key: 'stock',
-    label: 'สต็อกและความเคลื่อนไหว',
-    sublabel: 'Current Stock & Ledger',
-    icon: Boxes,
-  },
-  {
-    key: 'import',
-    label: 'นำเข้าไฟล์ Shopee / TikTok',
-    sublabel: 'Import Batches (.xlsx)',
-    icon: FileSpreadsheet,
-  },
-  {
-    key: 'attention',
-    label: 'รายการรอตรวจสอบ',
-    sublabel: 'Needs Attention Queue',
-    icon: AlertTriangle,
-  },
-  {
-    key: 'settings',
-    label: 'สำรองข้อมูลและการตั้งค่า',
-    sublabel: 'Backup, Reference & Aliases',
-    icon: Settings,
+    title: 'ระบบ',
+    items: [
+      {
+        key: 'settings',
+        label: 'ตั้งค่าและสำรองข้อมูล',
+        sublabel: 'Backup (.zip) & Channels',
+        icon: Settings,
+      },
+    ],
   },
 ];
 
@@ -97,95 +118,123 @@ export function App() {
   }, [refreshAttentionCount]);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-stone-50 text-slate-900">
-      <aside className="flex w-72 shrink-0 flex-col border-r border-stone-200 bg-white">
-        <div className="border-b border-stone-200 px-5 py-4">
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--wb-bg)] text-[var(--wb-text)]">
+      <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--wb-border)] bg-[var(--wb-surface)]">
+        {/* Brand Header */}
+        <div className="border-b border-[var(--wb-border)] px-4 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-sm font-bold text-white">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--wb-primary)] text-xs font-bold tracking-tight text-white shadow-xs">
               P2P
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight text-slate-900">
+              <div className="truncate text-sm font-semibold tracking-tight text-[var(--wb-text)]">
                 P2P Manager
               </div>
-              <div className="truncate text-xs text-slate-500">
+              <div className="truncate text-[11px] text-[var(--wb-text-muted)]">
                 ระบบต้นทุนและสต็อกเสื้อผ้า
               </div>
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Main navigation">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activePage === item.key;
-            const showAttentionBadge =
-              item.key === 'attention' && attentionCount > 0;
+        {/* Grouped Workspace Navigation */}
+        <nav
+          className="flex-1 space-y-5 overflow-y-auto px-3 py-4"
+          aria-label="Main navigation"
+        >
+          {NAV_GROUPS.map((group) => (
+            <div key={group.title}>
+              <div className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-[var(--wb-text-muted)]">
+                {group.title}
+              </div>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activePage === item.key;
+                  const showAttentionBadge =
+                    item.key === 'attention' && attentionCount > 0;
 
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setActivePage(item.key)}
-                className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition ${
-                  isActive
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-stone-100 hover:text-slate-900'
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    isActive
-                      ? 'text-white'
-                      : item.key === 'attention' && attentionCount > 0
-                        ? 'text-amber-600'
-                        : 'text-slate-400 group-hover:text-slate-600'
-                  }`}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium leading-snug">
-                    {item.label}
-                  </div>
-                  <div
-                    className={`truncate text-[11px] ${
-                      isActive ? 'text-slate-300' : 'text-slate-400'
-                    }`}
-                  >
-                    {item.sublabel}
-                  </div>
-                </div>
-                {showAttentionBadge && (
-                  <span
-                    className={`tabular-nums inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-semibold ${
-                      isActive
-                        ? 'bg-amber-400 text-slate-950'
-                        : 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
-                    }`}
-                  >
-                    {attentionCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => setActivePage(item.key)}
+                      className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        isActive
+                          ? 'bg-[var(--wb-primary)] text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-slate-100/90 hover:text-slate-900'
+                      }`}
+                    >
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-[var(--wb-accent)]"
+                        />
+                      )}
+                      <Icon
+                        className={`h-4 w-4 shrink-0 transition-colors ${
+                          isActive
+                            ? 'text-emerald-300'
+                            : item.key === 'attention' && attentionCount > 0
+                              ? 'text-amber-600'
+                              : 'text-slate-400 group-hover:text-slate-600'
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] font-medium leading-snug">
+                          {item.label}
+                        </div>
+                        <div
+                          className={`truncate text-[10px] leading-tight ${
+                            isActive ? 'text-slate-300' : 'text-slate-400'
+                          }`}
+                        >
+                          {item.sublabel}
+                        </div>
+                      </div>
+                      {showAttentionBadge && (
+                        <span
+                          className={`tabular-nums inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
+                            isActive
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'bg-amber-100 text-amber-800 ring-1 ring-inset ring-amber-300'
+                          }`}
+                        >
+                          {attentionCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
-        <div className="border-t border-stone-200 px-4 py-3 text-xs text-slate-500">
+        {/* Bottom Live Attention Status */}
+        <div className="border-t border-[var(--wb-border)] p-3 text-xs">
           {attentionCount > 0 ? (
             <button
               type="button"
               onClick={() => setActivePage('attention')}
-              className="flex w-full items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-left text-amber-900 transition hover:bg-amber-100"
+              className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-left text-amber-900 transition-colors hover:bg-amber-100"
             >
-              <span className="font-medium">รอตรวจสอบ</span>
-              <span className="tabular-nums font-semibold">
+              <span className="flex items-center gap-1.5 font-medium">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                รอตรวจสอบ
+              </span>
+              <span className="tabular-nums rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
                 {attentionCount} รายการ
               </span>
             </button>
           ) : (
-            <div className="flex items-center justify-between px-1">
-              <span>สถานะการจับคู่</span>
-              <span className="font-medium text-emerald-700">ครบถ้วน</span>
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-slate-600">
+              <span className="flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                สถานะการจับคู่
+              </span>
+              <span className="font-semibold text-emerald-700">ครบถ้วน</span>
             </div>
           )}
         </div>

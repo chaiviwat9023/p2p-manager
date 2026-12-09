@@ -9,17 +9,17 @@ export {
 } from './importService';
 
 export {
-  assignLineToProduct,
-  quickAddProductAndResolve,
+  assignLineToStockSku,
+  quickAddProductSkuAndResolve,
   reResolveAllUnresolvedLines,
-  resolveLineColor,
-  type AssignLineToProductInput,
-  type AssignLineToProductResult,
-  type QuickAddProductInput,
-  type QuickAddProductResult,
+  updateProductCostAndResolve,
+  type AssignLineToStockSkuInput,
+  type AssignLineToStockSkuResult,
+  type QuickAddProductSkuInput,
+  type QuickAddProductSkuResult,
   type ReResolveResult,
-  type ResolveLineColorInput,
-  type ResolveLineColorResult,
+  type UpdateProductCostInput,
+  type UpdateProductCostResult,
 } from './attentionService';
 
 export {

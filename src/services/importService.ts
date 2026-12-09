@@ -9,8 +9,6 @@ import {
 import {
   dbClient,
   deleteImportBatch,
-  listColorAliases,
-  listColors,
   listProducts,
   listSkuAliases,
   listStockSkus,
@@ -28,9 +26,8 @@ export interface PreviewMarketplaceImportInput {
 }
 
 export interface ImportIssueCounts {
-  no_product_code: number;
-  missing_product_or_cost: number;
-  unmatched_color: number;
+  unmatched_sku: number;
+  missing_cost: number;
 }
 
 export interface ImportPreviewReport {
@@ -49,32 +46,28 @@ export interface ImportPreviewReport {
 }
 
 /**
- * Loads catalog products, stock SKUs, canonical colors, and teachable aliases
- * needed to run pure `resolveSaleLines` matching.
+ * Loads catalog products, stock SKUs, and teachable SKU aliases
+ * needed to run pure 2-layer strict `resolveSaleLines` matching.
  */
 export async function buildResolutionContext(
   db: DbClient = dbClient,
 ): Promise<ResolutionContext> {
-  const [products, stockSkus, colors, skuAliases, colorAliases] = await Promise.all([
+  const [products, stockSkus, skuAliases] = await Promise.all([
     listProducts(true, db),
     listStockSkus(undefined, db),
-    listColors(db),
     listSkuAliases(db),
-    listColorAliases(db),
   ]);
 
   return {
     products,
     stockSkus,
-    colors,
     skuAliases,
-    colorAliases,
   };
 }
 
 /**
  * Parses a Shopee or TikTok `.xlsx` export in memory and resolves lines against
- * the current catalog and alias rules without writing to SQLite.
+ * the current standardized Stock SKUs and SKU Alias rules without writing to SQLite.
  */
 export async function previewMarketplaceImport(
   input: PreviewMarketplaceImportInput,
@@ -88,9 +81,8 @@ export async function previewMarketplaceImport(
   const { resolved, summary } = resolveSaleLines(preview.lines, ctx);
 
   const issueCounts: ImportIssueCounts = {
-    no_product_code: 0,
-    missing_product_or_cost: 0,
-    unmatched_color: 0,
+    unmatched_sku: 0,
+    missing_cost: 0,
   };
 
   for (const line of resolved) {
@@ -117,7 +109,7 @@ export async function previewMarketplaceImport(
 
 /**
  * Commits a previewed marketplace import atomically via `db.importBatchTx`.
- * Preserves existing manual product/color overrides on re-imported lines in Rust.
+ * Preserves existing `manual_override = 1` assignments on re-imported lines in Rust.
  */
 export async function commitMarketplaceImport(
   previewReport: ImportPreviewReport,
@@ -139,16 +131,13 @@ export async function commitMarketplaceImport(
       seller_sku_raw: line.seller_sku_raw,
       product_name_raw: line.product_name_raw,
       variation_raw: line.variation_raw,
-      parsed_code: line.parsed_code,
-      parsed_pattern: line.parsed_pattern,
       quantity: line.quantity,
       returned_qty: line.returned_qty,
       net_quantity: line.net_quantity,
       product_id: line.product_id,
       stock_sku_id: line.stock_sku_id,
       unit_cost_snapshot: line.unit_cost_snapshot,
-      manual_product_override: 0,
-      manual_color_override: 0,
+      manual_override: 0,
       net_revenue: null,
       platform_fees: null,
       currency: 'THB',

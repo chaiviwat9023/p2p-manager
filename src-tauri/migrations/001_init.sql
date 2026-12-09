@@ -1,5 +1,5 @@
 -- P2P Manager — Initial SQLite Schema & Seed Data
--- Matches docs/ARCHITECTURE.md §3 with idempotent IF NOT EXISTS / INSERT OR IGNORE.
+-- Idempotent IF NOT EXISTS / INSERT OR IGNORE; ends with PRAGMA user_version = 1.
 
 PRAGMA foreign_keys = ON;
 
@@ -56,11 +56,14 @@ CREATE TABLE IF NOT EXISTS products (
   UNIQUE (product_code, pattern)
 );
 
--- Level 2: Inventory & Photo key = (product_code, pattern, color)
+-- Level 2: Inventory, Photo & Standardized SKU key = (product_code, pattern, color)
 CREATE TABLE IF NOT EXISTS stock_skus (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
   color TEXT NOT NULL REFERENCES colors(name) ON UPDATE CASCADE,
+  sku_code TEXT NOT NULL,
+  sku_code_norm TEXT NOT NULL UNIQUE,
+  is_custom_sku INTEGER NOT NULL DEFAULT 0 CHECK (is_custom_sku IN (0, 1)),
   image_rel_path TEXT,                   -- e.g. 'images/sku_42.webp'
   low_stock_threshold INTEGER NOT NULL DEFAULT 5 CHECK (low_stock_threshold >= 0),
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
@@ -76,19 +79,12 @@ CREATE TABLE IF NOT EXISTS sku_aliases (
   channel TEXT REFERENCES channels(name), -- NULL = applies to all channels
   match_type TEXT NOT NULL CHECK (match_type IN ('seller_sku', 'product_name')),
   raw_value_norm TEXT NOT NULL,
-  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  stock_sku_id INTEGER NOT NULL REFERENCES stock_skus(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sku_aliases_unique
   ON sku_aliases(COALESCE(channel, '*'), match_type, raw_value_norm);
-
-CREATE TABLE IF NOT EXISTS color_aliases (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  raw_variation_norm TEXT NOT NULL UNIQUE,
-  color TEXT NOT NULL REFERENCES colors(name) ON UPDATE CASCADE,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
 
 -- 4. Marketplace Import Batches & Idempotent Sale Lines
 CREATE TABLE IF NOT EXISTS import_batches (
@@ -110,24 +106,21 @@ CREATE TABLE IF NOT EXISTS sale_lines (
   order_id TEXT NOT NULL,
   line_key TEXT NOT NULL,                -- deterministic per-order disambiguator:
                                          -- normalized(seller_sku|variation_raw)#<occurrence_index>
-  external_line_id TEXT,                 -- nullable: reserved for Shopee order_item_id/model_id or TikTok order_line_id in Phase 4 API sync
+  external_line_id TEXT,                 -- nullable: reserved for Shopee order_item_id/model_id or TikTok order_line_id in API sync
   order_date TEXT,                       -- ISO-8601 when present in export; fallback to batch date for stock cutoff
   order_status_raw TEXT NOT NULL,
   is_cancelled INTEGER NOT NULL CHECK (is_cancelled IN (0, 1)),
   seller_sku_raw TEXT,
   product_name_raw TEXT NOT NULL,
   variation_raw TEXT,
-  parsed_code TEXT,
-  parsed_pattern TEXT NOT NULL DEFAULT '(none)',
   quantity INTEGER NOT NULL CHECK (quantity >= 0),
   returned_qty INTEGER NOT NULL DEFAULT 0 CHECK (returned_qty >= 0),
   net_quantity INTEGER NOT NULL CHECK (net_quantity >= 0),
   product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
   stock_sku_id INTEGER REFERENCES stock_skus(id) ON DELETE SET NULL,
   unit_cost_snapshot REAL,               -- populated from Product.unit_cost when matched/resolved so historical COGS stays immutable
-  manual_product_override INTEGER NOT NULL DEFAULT 0 CHECK (manual_product_override IN (0, 1)),
-  manual_color_override INTEGER NOT NULL DEFAULT 0 CHECK (manual_color_override IN (0, 1)),
-  -- Reserved for Phase 2 profit module (leave NULL in MVP)
+  manual_override INTEGER NOT NULL DEFAULT 0 CHECK (manual_override IN (0, 1)),
+  -- Reserved for profit module (leave NULL when unavailable)
   net_revenue REAL,
   platform_fees REAL,
   currency TEXT NOT NULL DEFAULT 'THB',
@@ -147,7 +140,7 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   stock_sku_id INTEGER NOT NULL REFERENCES stock_skus(id) ON DELETE RESTRICT,
   movement_type TEXT NOT NULL CHECK (
-    movement_type IN ('ยกมา', 'ผลิต', 'ขาย', 'คืน', 'ปรับเพิ่ม', 'ปรับลด')
+    movement_type IN ('ยกมา', 'รับเข้า', 'ขาย', 'ปรับลด')
   ),
   quantity INTEGER NOT NULL CHECK (quantity > 0), -- always entered positive
   sign INTEGER NOT NULL CHECK (sign IN (-1, 1)),  -- derived from movement_type
@@ -213,6 +206,8 @@ SELECT
   p.product_code,
   p.pattern,
   ss.color,
+  ss.sku_code,
+  ss.is_custom_sku,
   ss.low_stock_threshold,
   COALESCE(SUM(
     CASE
@@ -227,3 +222,5 @@ JOIN products p ON p.id = ss.product_id
 LEFT JOIN latest_opening lo ON lo.stock_sku_id = ss.id
 LEFT JOIN v_stock_ledger vl ON vl.stock_sku_id = ss.id
 GROUP BY ss.id;
+
+PRAGMA user_version = 1;

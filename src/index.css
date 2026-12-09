@@ -1,7 +1,63 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: 'Noto Sans Thai', 'Sarabun', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'IBM Plex Sans Thai', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Monaco, Consolas, monospace;
+
+  --color-wb-canvas: #F8FAFC;
+  --color-wb-surface: #FFFFFF;
+  --color-wb-muted: #F1F5F9;
+  --color-wb-border: #E2E8F0;
+  --color-wb-primary: #1E293B;
+  --color-wb-secondary: #475569;
+  --color-wb-accent: #059669;
+  --color-wb-accent-strong: #047857;
+}
+
+:root {
+  /* Modern Operations Workbench — Surface & Neutral Hierarchy */
+  --wb-bg: #F8FAFC;
+  --wb-surface: #FFFFFF;
+  --wb-surface-subtle: #F1F5F9;
+  --wb-border: #E2E8F0;
+  --wb-border-strong: #CBD5E1;
+
+  /* Typography & Ink */
+  --wb-text: #0F172A;
+  --wb-text-secondary: #475569;
+  --wb-text-muted: #64748B;
+
+  /* Brand & Semantic Status Tokens */
+  --wb-primary: #1E293B;
+  --wb-primary-hover: #0F172A;
+  --wb-on-primary: #FFFFFF;
+  --wb-accent: #059669;
+  --wb-accent-strong: #047857;
+  --wb-accent-soft: #ECFDF5;
+  --wb-warning: #D97706;
+  --wb-warning-soft: #FFFBEB;
+  --wb-danger: #DC2626;
+  --wb-danger-soft: #FEF2F2;
+  --wb-info: #0284C7;
+  --wb-info-soft: #F0F9FF;
+  --wb-ring: #334155;
+
+  /* Chart Palette (Accessible Industrial Slate + Stock Green) */
+  --wb-chart-cogs: #334155;
+  --wb-chart-revenue: #059669;
+  --wb-chart-units: #0284C7;
+  --wb-chart-amber: #D97706;
+  --wb-chart-rose: #E11D48;
+  --wb-chart-grid: #E2E8F0;
+
+  /* Dense Dashboard Spacing Scale */
+  --space-xs: 2px;
+  --space-sm: 4px;
+  --space-md: 8px;
+  --space-lg: 12px;
+  --space-xl: 16px;
+  --space-2xl: 24px;
+  --space-3xl: 32px;
 }
 
 @layer base {
@@ -14,13 +70,182 @@
   body {
     margin: 0;
     font-family: var(--font-sans);
-    background-color: var(--color-stone-50);
-    color: var(--color-slate-900);
+    background-color: var(--wb-bg);
+    color: var(--wb-text);
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--wb-ring) 45%, transparent);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Shared Operations Workbench Component Classes (layered so Tailwind utilities override cleanly) */
+@layer components {
+  .wb-input {
+    width: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--wb-border-strong);
+    background-color: var(--wb-surface);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    color: var(--wb-text);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .wb-input::placeholder {
+    color: #94A3B8;
+  }
+
+  .wb-input:hover:not(:disabled) {
+    border-color: #94A3B8;
+  }
+
+  .wb-input:focus {
+    outline: none;
+    border-color: var(--wb-primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--wb-ring) 14%, transparent);
+  }
+
+  .wb-input:disabled {
+    background-color: var(--wb-surface-subtle);
+    color: var(--wb-text-muted);
+    cursor: not-allowed;
+  }
+
+  .wb-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 0.5rem;
+    background-color: var(--wb-primary);
+    padding: 0.5rem 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--wb-on-primary);
+    transition: background-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .wb-btn-primary:hover:not(:disabled) {
+    background-color: var(--wb-primary-hover);
+  }
+
+  .wb-btn-primary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .wb-btn-accent {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 0.5rem;
+    background-color: var(--wb-accent-strong);
+    padding: 0.5rem 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #FFFFFF;
+    transition: background-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .wb-btn-accent:hover:not(:disabled) {
+    background-color: #065F46;
+  }
+
+  .wb-btn-accent:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .wb-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--wb-border-strong);
+    background-color: var(--wb-surface);
+    padding: 0.5rem 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #334155;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .wb-btn-secondary:hover:not(:disabled) {
+    background-color: var(--wb-surface-subtle);
+    border-color: #94A3B8;
+  }
+
+  .wb-btn-secondary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .wb-btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 0.5rem;
+    background-color: var(--wb-danger);
+    padding: 0.5rem 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #FFFFFF;
+    transition: background-color 150ms ease;
+  }
+
+  .wb-btn-danger:hover:not(:disabled) {
+    background-color: #B91C1C;
+  }
+
+  .wb-btn-danger:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .wb-th {
+    padding: 0.625rem 1rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--wb-text-secondary);
+    background-color: #F8FAFC;
+    border-bottom: 1px solid var(--wb-border);
+    white-space: nowrap;
+  }
+
+  .wb-td {
+    padding: 0.75rem 1rem;
+    font-size: 0.875rem;
+    color: var(--wb-text);
+    border-bottom: 1px solid #F1F5F9;
+  }
 }

@@ -20,16 +20,21 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-stone-300 bg-stone-50/70 px-6 py-10 text-center ${className}`}
+      className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300/90 bg-slate-50/60 px-6 py-10 text-center ${className}`}
     >
       {icon && (
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-400 shadow-xs ring-1 ring-stone-200">
+        <div
+          className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-500 shadow-xs ring-1 ring-slate-200/90"
+          aria-hidden="true"
+        >
           {icon}
         </div>
       )}
-      <p className="text-sm font-medium text-slate-800">{title}</p>
+      <p className="text-sm font-semibold text-slate-800">{title}</p>
       {description && (
-        <p className="mt-1 max-w-md text-xs text-slate-500">{description}</p>
+        <p className="mt-1 max-w-md text-xs text-slate-500 leading-relaxed">
+          {description}
+        </p>
       )}
       {action && <div className="mt-4">{action}</div>}
     </div>

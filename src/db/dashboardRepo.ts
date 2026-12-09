@@ -1,18 +1,21 @@
-import { DEFAULT_PATTERN } from '../core/normalization';
+import { formatPeriodBucketLabel, getPeriodBucketKey } from '../core/engine';
+import { DEFAULT_PATTERN, normalizeMatchKey } from '../core/normalization';
+import type { TimeGranularity } from '../core/types';
 import { dbClient, type DbClient } from './client';
 import type {
   DashboardChannelRow,
   DashboardFilter,
   DashboardProductRow,
   DashboardSummary,
+  DashboardTimeSeriesRow,
 } from './types';
 
 interface MarketplaceDashboardRow {
+  occurred_at: string;
   channel: string;
   product_id: number | null;
   stock_sku_id: number | null;
-  parsed_code: string | null;
-  parsed_pattern: string;
+  seller_sku_raw: string | null;
   product_name_raw: string;
   net_quantity: number;
   unit_cost_snapshot: number | null;
@@ -24,6 +27,7 @@ interface MarketplaceDashboardRow {
 }
 
 interface ManualSaleDashboardRow {
+  occurred_at: string;
   channel: string;
   quantity: number;
   product_id: number;
@@ -49,11 +53,7 @@ function getOrCreateProductBucket(
   key: string,
   init: Omit<
     DashboardProductRow,
-    | 'net_units_sold'
-    | 'cogs'
-    | 'estimated_revenue'
-    | 'unresolved_cost_lines'
-    | 'unmatched_color_units'
+    'net_units_sold' | 'cogs' | 'estimated_revenue' | 'unresolved_cost_lines'
   >,
 ): DashboardProductRow {
   let bucket = map.get(key);
@@ -64,7 +64,6 @@ function getOrCreateProductBucket(
       cogs: 0,
       estimated_revenue: 0,
       unresolved_cost_lines: 0,
-      unmatched_color_units: 0,
     };
     map.set(key, bucket);
   }
@@ -83,9 +82,28 @@ function getOrCreateChannelBucket(
       cogs: 0,
       estimated_revenue: 0,
       unresolved_cost_lines: 0,
-      unmatched_color_units: 0,
     };
     map.set(channel, bucket);
+  }
+  return bucket;
+}
+
+function getOrCreatePeriodBucket(
+  map: Map<string, DashboardTimeSeriesRow>,
+  bucketKey: string,
+  granularity: TimeGranularity,
+): DashboardTimeSeriesRow {
+  let bucket = map.get(bucketKey);
+  if (!bucket) {
+    bucket = {
+      bucket_key: bucketKey,
+      label: formatPeriodBucketLabel(bucketKey, granularity),
+      net_units_sold: 0,
+      cogs: 0,
+      estimated_revenue: 0,
+      unresolved_cost_lines: 0,
+    };
+    map.set(bucketKey, bucket);
   }
   return bucket;
 }
@@ -94,6 +112,8 @@ export async function getDashboardSummary(
   filter: DashboardFilter = {},
   db: DbClient = dbClient,
 ): Promise<DashboardSummary> {
+  const granularity: TimeGranularity = filter.granularity ?? 'day';
+
   const saleConditions = ['sl.is_cancelled = 0', 'sl.net_quantity > 0'];
   const saleParams: unknown[] = [];
 
@@ -127,11 +147,11 @@ export async function getDashboardSummary(
   const [saleRows, manualRows] = await Promise.all([
     db.select<MarketplaceDashboardRow>(
       `SELECT
+         COALESCE(sl.order_date, ib.imported_at) AS occurred_at,
          sl.channel,
          sl.product_id,
          sl.stock_sku_id,
-         sl.parsed_code,
-         sl.parsed_pattern,
+         sl.seller_sku_raw,
          sl.product_name_raw,
          sl.net_quantity,
          sl.unit_cost_snapshot,
@@ -148,6 +168,7 @@ export async function getDashboardSummary(
     ),
     db.select<ManualSaleDashboardRow>(
       `SELECT
+         sm.occurred_at,
          COALESCE(sm.channel, 'Facebook') AS channel,
          sm.quantity,
          p.id AS product_id,
@@ -168,8 +189,8 @@ export async function getDashboardSummary(
   let totalCogs = 0;
   let totalEstimatedRevenue = 0;
   let unresolvedCostLines = 0;
-  let unmatchedColorUnits = 0;
 
+  const periodBuckets = new Map<string, DashboardTimeSeriesRow>();
   const productBuckets = new Map<string, DashboardProductRow>();
   const channelBuckets = new Map<string, DashboardChannelRow>();
 
@@ -180,20 +201,31 @@ export async function getDashboardSummary(
     const lineRevenue =
       row.catalog_sale_price !== null ? units * row.catalog_sale_price : 0;
     const isUnresolvedCost = effectiveCost === null;
-    const unmatchedColor = row.product_id !== null && row.stock_sku_id === null ? units : 0;
 
     netUnitsSold += units;
     totalCogs += lineCogs;
     totalEstimatedRevenue += lineRevenue;
     if (isUnresolvedCost) unresolvedCostLines += 1;
-    unmatchedColorUnits += unmatchedColor;
+
+    const bucketKey = getPeriodBucketKey(row.occurred_at, granularity);
+    if (bucketKey.length > 0) {
+      const periodBucket = getOrCreatePeriodBucket(
+        periodBuckets,
+        bucketKey,
+        granularity,
+      );
+      periodBucket.net_units_sold += units;
+      periodBucket.cogs += lineCogs;
+      periodBucket.estimated_revenue += lineRevenue;
+      if (isUnresolvedCost) periodBucket.unresolved_cost_lines += 1;
+    }
 
     const productKey =
       row.product_id !== null
         ? `id:${row.product_id}`
-        : `unresolved:${row.parsed_code ?? '(none)'}|${row.parsed_pattern || DEFAULT_PATTERN}`;
-    const pattern = row.catalog_pattern ?? (row.parsed_pattern || DEFAULT_PATTERN);
-    const productCode = row.catalog_product_code ?? row.parsed_code;
+        : `unresolved:${normalizeMatchKey(row.seller_sku_raw) || normalizeMatchKey(row.product_name_raw) || DEFAULT_PATTERN}`;
+    const pattern = row.catalog_pattern ?? DEFAULT_PATTERN;
+    const productCode = row.catalog_product_code;
     const productBucket = getOrCreateProductBucket(productBuckets, productKey, {
       product_id: row.product_id,
       product_code: productCode,
@@ -201,6 +233,7 @@ export async function getDashboardSummary(
       product_name:
         row.catalog_product_name ||
         row.product_name_raw ||
+        row.seller_sku_raw ||
         (productCode ? `${productCode} ${pattern}` : '(unresolved)'),
     });
 
@@ -208,14 +241,12 @@ export async function getDashboardSummary(
     productBucket.cogs += lineCogs;
     productBucket.estimated_revenue += lineRevenue;
     if (isUnresolvedCost) productBucket.unresolved_cost_lines += 1;
-    productBucket.unmatched_color_units += unmatchedColor;
 
     const channelBucket = getOrCreateChannelBucket(channelBuckets, row.channel);
     channelBucket.net_units_sold += units;
     channelBucket.cogs += lineCogs;
     channelBucket.estimated_revenue += lineRevenue;
     if (isUnresolvedCost) channelBucket.unresolved_cost_lines += 1;
-    channelBucket.unmatched_color_units += unmatchedColor;
   }
 
   for (const row of manualRows) {
@@ -228,6 +259,19 @@ export async function getDashboardSummary(
     totalCogs += lineCogs;
     totalEstimatedRevenue += lineRevenue;
     if (isUnresolvedCost) unresolvedCostLines += 1;
+
+    const bucketKey = getPeriodBucketKey(row.occurred_at, granularity);
+    if (bucketKey.length > 0) {
+      const periodBucket = getOrCreatePeriodBucket(
+        periodBuckets,
+        bucketKey,
+        granularity,
+      );
+      periodBucket.net_units_sold += units;
+      periodBucket.cogs += lineCogs;
+      periodBucket.estimated_revenue += lineRevenue;
+      if (isUnresolvedCost) periodBucket.unresolved_cost_lines += 1;
+    }
 
     const productBucket = getOrCreateProductBucket(
       productBuckets,
@@ -251,6 +295,10 @@ export async function getDashboardSummary(
     if (isUnresolvedCost) channelBucket.unresolved_cost_lines += 1;
   }
 
+  const byPeriod = Array.from(periodBuckets.values()).sort((a, b) =>
+    a.bucket_key.localeCompare(b.bucket_key),
+  );
+
   const byProduct = Array.from(productBuckets.values()).sort((a, b) => {
     if (b.cogs !== a.cogs) return b.cogs - a.cogs;
     if (b.net_units_sold !== a.net_units_sold) return b.net_units_sold - a.net_units_sold;
@@ -269,7 +317,7 @@ export async function getDashboardSummary(
     total_cogs: totalCogs,
     total_estimated_revenue: totalEstimatedRevenue,
     unresolved_cost_lines: unresolvedCostLines,
-    unmatched_color_units: unmatchedColorUnits,
+    by_period: byPeriod,
     by_product: byProduct,
     by_channel: byChannel,
   };

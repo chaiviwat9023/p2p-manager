@@ -122,23 +122,20 @@ export function createSqliteTestDbClient(
       seller_sku_raw,
       product_name_raw,
       variation_raw,
-      parsed_code,
-      parsed_pattern,
       quantity,
       returned_qty,
       net_quantity,
       product_id,
       stock_sku_id,
       unit_cost_snapshot,
-      manual_product_override,
-      manual_color_override,
+      manual_override,
       net_revenue,
       platform_fees,
       currency
     )
     VALUES (
-      ?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-      ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+      ?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+      ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
     )
     ON CONFLICT(channel, order_id, line_key) DO UPDATE SET
       last_batch_id = excluded.last_batch_id,
@@ -149,25 +146,22 @@ export function createSqliteTestDbClient(
       seller_sku_raw = excluded.seller_sku_raw,
       product_name_raw = excluded.product_name_raw,
       variation_raw = excluded.variation_raw,
-      parsed_code = excluded.parsed_code,
-      parsed_pattern = excluded.parsed_pattern,
       quantity = excluded.quantity,
       returned_qty = excluded.returned_qty,
       net_quantity = excluded.net_quantity,
       product_id = CASE
-        WHEN sale_lines.manual_product_override = 1 THEN sale_lines.product_id
+        WHEN sale_lines.manual_override = 1 THEN sale_lines.product_id
         ELSE excluded.product_id
       END,
-      unit_cost_snapshot = CASE
-        WHEN sale_lines.manual_product_override = 1 THEN sale_lines.unit_cost_snapshot
-        ELSE excluded.unit_cost_snapshot
-      END,
       stock_sku_id = CASE
-        WHEN sale_lines.manual_color_override = 1 THEN sale_lines.stock_sku_id
+        WHEN sale_lines.manual_override = 1 THEN sale_lines.stock_sku_id
         ELSE excluded.stock_sku_id
       END,
-      manual_product_override = sale_lines.manual_product_override,
-      manual_color_override = sale_lines.manual_color_override,
+      unit_cost_snapshot = CASE
+        WHEN sale_lines.manual_override = 1 THEN sale_lines.unit_cost_snapshot
+        ELSE excluded.unit_cost_snapshot
+      END,
+      manual_override = sale_lines.manual_override,
       net_revenue = COALESCE(excluded.net_revenue, sale_lines.net_revenue),
       platform_fees = COALESCE(excluded.platform_fees, sale_lines.platform_fees),
       currency = excluded.currency,
@@ -240,16 +234,13 @@ export function createSqliteTestDbClient(
             line.seller_sku_raw ?? null,
             line.product_name_raw,
             line.variation_raw ?? null,
-            line.parsed_code ?? null,
-            line.parsed_pattern || '(none)',
             line.quantity,
             line.returned_qty ?? 0,
             line.net_quantity,
             line.product_id ?? null,
             line.stock_sku_id ?? null,
             line.unit_cost_snapshot ?? null,
-            toFlagInt(line.manual_product_override, 0),
-            toFlagInt(line.manual_color_override, 0),
+            toFlagInt(line.manual_override, 0),
             line.net_revenue ?? null,
             line.platform_fees ?? null,
             line.currency ?? 'THB',
@@ -293,7 +284,7 @@ export function createSqliteTestDbClient(
       return {
         dest_zip_path: destZipPath,
         manifest: {
-          schema_version: 1,
+          schema_version: 2,
           exported_at: '2026-05-31T12:00:00Z',
         },
         image_count: spies.savedImages.size,
@@ -307,7 +298,7 @@ export function createSqliteTestDbClient(
       }
       return {
         manifest: {
-          schema_version: 1,
+          schema_version: 2,
           exported_at: '2026-05-31T12:00:00Z',
         },
         restored_image_count: spies.savedImages.size,

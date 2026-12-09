@@ -5,15 +5,12 @@ import type {
   RecordStockMovementInput,
   StockLedgerEntryRow,
   StockMovementRow,
-  UnallocatedColorWarning,
 } from './types';
 
 const MOVEMENT_SIGNS: Record<MovementType, 1 | -1> = {
   'ยกมา': 1,
-  'ผลิต': 1,
+  'รับเข้า': 1,
   'ขาย': -1,
-  'คืน': 1,
-  'ปรับเพิ่ม': 1,
   'ปรับลด': -1,
 };
 
@@ -27,6 +24,8 @@ export async function listCurrentStock(
        vcs.product_code,
        vcs.pattern,
        vcs.color,
+       vcs.sku_code,
+       vcs.is_custom_sku,
        vcs.low_stock_threshold,
        vcs.current_stock,
        vcs.last_opening_at,
@@ -66,6 +65,8 @@ export async function listStockLedger(
          p.pattern,
          p.name AS product_name,
          ss.color,
+         ss.sku_code,
+         ss.is_custom_sku,
          ss.image_rel_path,
          sm.voided_at
        FROM v_stock_ledger vl
@@ -96,6 +97,8 @@ export async function listStockLedger(
        p.pattern,
        p.name AS product_name,
        ss.color,
+       ss.sku_code,
+       ss.is_custom_sku,
        ss.image_rel_path,
        sm.voided_at
      FROM v_stock_ledger vl
@@ -241,28 +244,4 @@ export async function voidStockMovement(
     throw new Error(`Stock movement ${id} not found after voiding`);
   }
   return rows[0];
-}
-
-export async function listUnallocatedColorWarnings(
-  db: DbClient = dbClient,
-): Promise<UnallocatedColorWarning[]> {
-  return db.select<UnallocatedColorWarning>(
-    `SELECT
-       p.id AS product_id,
-       p.product_code,
-       p.pattern,
-       p.name AS product_name,
-       COUNT(*) AS line_count,
-       COALESCE(SUM(sl.net_quantity), 0) AS unallocated_units
-     FROM sale_lines sl
-     JOIN import_batches ib ON ib.id = sl.last_batch_id
-     JOIN products p ON p.id = sl.product_id
-     WHERE sl.product_id IS NOT NULL
-       AND sl.stock_sku_id IS NULL
-       AND sl.is_cancelled = 0
-       AND sl.net_quantity > 0
-       AND ib.affects_stock = 1
-     GROUP BY p.id
-     ORDER BY unallocated_units DESC, p.product_code ASC, p.pattern ASC`,
-  );
 }

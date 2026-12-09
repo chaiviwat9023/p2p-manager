@@ -3,18 +3,27 @@ import {
   ChevronDown,
   ChevronRight,
   Edit3,
+  Info,
+  Layers,
+  Lock,
   Package,
+  Palette,
   Plus,
   Search,
+  Sparkles,
   Trash2,
+  Unlock,
   Upload,
 } from 'lucide-react';
+import { formatStandardSku } from '../../core';
 import {
   addColor,
   addPattern,
   createProduct,
   createStockSku,
   dbClient,
+  deleteColor,
+  deletePattern,
   listColors,
   listPatterns,
   listProducts,
@@ -39,6 +48,8 @@ import {
   EmptyState,
   Modal,
   PageHeader,
+  SegmentedControl,
+  SkuCodePill,
   SkuThumbnail,
   formatThb,
   getErrorMessage,
@@ -47,6 +58,8 @@ import {
 export interface CatalogPageProps {
   onDataChanged?: () => void;
 }
+
+type CatalogSubTab = 'products' | 'attributes';
 
 interface ProductFormState {
   product_code: string;
@@ -60,6 +73,8 @@ interface ProductFormState {
 
 interface StockSkuFormState {
   color: string;
+  is_custom_sku: boolean;
+  sku_code: string;
   low_stock_threshold: string;
   status: ProductStatus;
   note: string;
@@ -77,6 +92,8 @@ const EMPTY_PRODUCT_FORM: ProductFormState = {
 
 const EMPTY_SKU_FORM: StockSkuFormState = {
   color: '',
+  is_custom_sku: false,
+  sku_code: '',
   low_stock_threshold: '5',
   status: 'active',
   note: '',
@@ -95,7 +112,10 @@ function parseNullablePrice(raw: string, fieldLabel: string): number | null {
 function mapCatalogError(error: unknown): string {
   const message = getErrorMessage(error);
   if (/UNIQUE/i.test(message) && /products/i.test(message)) {
-    return 'รหัสสินค้า (Product Code) และลาย (Pattern) นี้มีอยู่ในระบบแล้ว';
+    return 'รหัสสินค้า (Product Code) และลายผ้า (Pattern) นี้มีอยู่ในระบบแล้ว';
+  }
+  if (/UNIQUE/i.test(message) && /sku_code_norm/i.test(message)) {
+    return 'รหัส SKU นี้ซ้ำกับรายการที่มีอยู่แล้วในระบบ กรุณาเปลี่ยนรหัส SKU หรือรหัสสินค้า/ลายผ้า';
   }
   if (/UNIQUE/i.test(message) && /stock_skus/i.test(message)) {
     return 'สี (Color) นี้มีอยู่แล้วในสินค้านี้';
@@ -104,6 +124,8 @@ function mapCatalogError(error: unknown): string {
 }
 
 export function CatalogPage({ onDataChanged }: CatalogPageProps) {
+  const [activeTab, setActiveTab] = useState<CatalogSubTab>('products');
+
   const [products, setProducts] = useState<ProductRow[]>([]);
   const [stockSkus, setStockSkus] = useState<StockSkuRow[]>([]);
   const [patterns, setPatterns] = useState<string[]>(['(none)']);
@@ -146,6 +168,17 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
   const [addingColor, setAddingColor] = useState(false);
   const [newColorName, setNewColorName] = useState('');
   const [colorSaving, setColorSaving] = useState(false);
+
+  // Attributes tab state (Patterns & Colors management)
+  const [attrNewPattern, setAttrNewPattern] = useState('');
+  const [attrPatternSaving, setAttrPatternSaving] = useState(false);
+  const [attrNewColor, setAttrNewColor] = useState('');
+  const [attrColorSaving, setAttrColorSaving] = useState(false);
+  const [confirmDeleteAttr, setConfirmDeleteAttr] = useState<{
+    kind: 'pattern' | 'color';
+    name: string;
+  } | null>(null);
+  const [deletingAttr, setDeletingAttr] = useState(false);
 
   // Row-level photo upload/removal tracking
   const [uploadingSkuId, setUploadingSkuId] = useState<number | null>(null);
@@ -202,6 +235,27 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     return map;
   }, [stockSkus]);
 
+  const patternUsageCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const product of products) {
+      counts.set(product.pattern, (counts.get(product.pattern) ?? 0) + 1);
+    }
+    return counts;
+  }, [products]);
+
+  const colorUsageCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const sku of stockSkus) {
+      counts.set(sku.color, (counts.get(sku.color) ?? 0) + 1);
+    }
+    return counts;
+  }, [stockSkus]);
+
+  const activeProductCount = useMemo(
+    () => products.filter((p) => p.status === 'active').length,
+    [products],
+  );
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return products.filter((product) => {
@@ -213,7 +267,9 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       const skus = skusByProductId.get(product.id) ?? [];
       const skuMatch = skus.some(
         (s) =>
-          s.color.toLowerCase().includes(q) || s.note.toLowerCase().includes(q),
+          s.sku_code.toLowerCase().includes(q) ||
+          s.color.toLowerCase().includes(q) ||
+          s.note.toLowerCase().includes(q),
       );
       return (
         product.product_code.toLowerCase().includes(q) ||
@@ -224,6 +280,22 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       );
     });
   }, [products, skusByProductId, searchQuery, statusFilter]);
+
+  const liveAutoSkuPreview = useMemo(() => {
+    if (!skuModalProduct || !skuForm.color.trim()) return '';
+    return formatStandardSku(
+      skuModalProduct.product_code,
+      skuModalProduct.pattern,
+      skuForm.color,
+    );
+  }, [skuModalProduct, skuForm.color]);
+
+  const editingProductAutoSkuCount = useMemo(() => {
+    if (!editingProduct) return 0;
+    return (skusByProductId.get(editingProduct.id) ?? []).filter(
+      (s) => s.is_custom_sku === 0,
+    ).length;
+  }, [editingProduct, skusByProductId]);
 
   function toggleExpand(productId: number) {
     setExpandedProductIds((prev) => {
@@ -376,6 +448,8 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     setSkuForm({
       ...EMPTY_SKU_FORM,
       color: defaultColor,
+      is_custom_sku: false,
+      sku_code: '',
     });
     setSkuPendingFile(null);
     setSkuError(null);
@@ -389,6 +463,8 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     setEditingSku(sku);
     setSkuForm({
       color: sku.color,
+      is_custom_sku: Boolean(sku.is_custom_sku),
+      sku_code: sku.sku_code,
       low_stock_threshold: String(sku.low_stock_threshold),
       status: sku.status,
       note: sku.note,
@@ -398,6 +474,31 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     setAddingColor(false);
     setNewColorName('');
     setSkuModalOpen(true);
+  }
+
+  function handleToggleCustomSku(nextCustom: boolean) {
+    setSkuForm((prev) => {
+      if (nextCustom) {
+        const fallbackCode =
+          prev.sku_code.trim() ||
+          (skuModalProduct && prev.color.trim()
+            ? formatStandardSku(
+                skuModalProduct.product_code,
+                skuModalProduct.pattern,
+                prev.color,
+              )
+            : '');
+        return {
+          ...prev,
+          is_custom_sku: true,
+          sku_code: fallbackCode,
+        };
+      }
+      return {
+        ...prev,
+        is_custom_sku: false,
+      };
+    });
   }
 
   async function handleQuickAddColor() {
@@ -430,6 +531,11 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       return;
     }
 
+    if (skuForm.is_custom_sku && !skuForm.sku_code.trim()) {
+      setSkuError('กรุณาระบุรหัส SKU แบบกำหนดเอง หรือปิดโหมดกำหนดเองเพื่อใช้รหัสมาตรฐาน');
+      return;
+    }
+
     const thresholdNum = Number(skuForm.low_stock_threshold.trim());
     if (!Number.isInteger(thresholdNum) || thresholdNum < 0) {
       setSkuError('จุดแจ้งเตือนสต็อกต่ำต้องเป็นจำนวนเต็มที่ไม่ติดลบ (0 ขึ้นไป)');
@@ -442,6 +548,8 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       if (editingSku) {
         savedSku = await updateStockSku(editingSku.id, {
           color: colorValue,
+          is_custom_sku: skuForm.is_custom_sku,
+          sku_code: skuForm.is_custom_sku ? skuForm.sku_code.trim() : undefined,
           low_stock_threshold: thresholdNum,
           status: skuForm.status,
           note: skuForm.note,
@@ -450,6 +558,8 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         savedSku = await createStockSku({
           product_id: skuModalProduct.id,
           color: colorValue,
+          is_custom_sku: skuForm.is_custom_sku,
+          sku_code: skuForm.is_custom_sku ? skuForm.sku_code.trim() : undefined,
           low_stock_threshold: thresholdNum,
           status: skuForm.status,
           note: skuForm.note,
@@ -471,8 +581,8 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       setActionFeedback({
         type: 'success',
         text: editingSku
-          ? `อัปเดตสี ${savedSku.color} ของ ${skuModalProduct.product_code} (${skuModalProduct.pattern}) แล้ว`
-          : `เพิ่มสี ${savedSku.color} ใน ${skuModalProduct.product_code} (${skuModalProduct.pattern}) แล้ว`,
+          ? `อัปเดตสี ${savedSku.color} (${savedSku.sku_code}) เรียบร้อยแล้ว`
+          : `เพิ่มสี ${savedSku.color} (${savedSku.sku_code}) เรียบร้อยแล้ว`,
       });
       await loadCatalog();
       onDataChanged?.();
@@ -492,7 +602,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       setImageVersions((prev) => ({ ...prev, [sku.id]: Date.now() }));
       setActionFeedback({
         type: 'success',
-        text: `บันทึกรูปภาพสี ${sku.color} เรียบร้อยแล้ว`,
+        text: `บันทึกรูปภาพสี ${sku.color} (${sku.sku_code}) เรียบร้อยแล้ว`,
       });
       await loadCatalog();
     } catch (err) {
@@ -535,26 +645,135 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     }
   }
 
+  async function handleAddAttributePattern(event: React.FormEvent) {
+    event.preventDefault();
+    const trimmed = attrNewPattern.trim();
+    if (!trimmed) return;
+    setAttrPatternSaving(true);
+    setActionFeedback(null);
+    try {
+      const added = await addPattern(trimmed);
+      setAttrNewPattern('');
+      setActionFeedback({
+        type: 'success',
+        text: `เพิ่มลายผ้า "${added}" เรียบร้อยแล้ว`,
+      });
+      await loadCatalog();
+    } catch (err) {
+      setActionFeedback({
+        type: 'error',
+        text: getErrorMessage(err),
+      });
+    } finally {
+      setAttrPatternSaving(false);
+    }
+  }
+
+  async function handleAddAttributeColor(event: React.FormEvent) {
+    event.preventDefault();
+    const trimmed = attrNewColor.trim();
+    if (!trimmed) return;
+    setAttrColorSaving(true);
+    setActionFeedback(null);
+    try {
+      const added = await addColor(trimmed);
+      setAttrNewColor('');
+      setActionFeedback({
+        type: 'success',
+        text: `เพิ่มสีมาตรฐาน "${added}" เรียบร้อยแล้ว`,
+      });
+      await loadCatalog();
+    } catch (err) {
+      setActionFeedback({
+        type: 'error',
+        text: getErrorMessage(err),
+      });
+    } finally {
+      setAttrColorSaving(false);
+    }
+  }
+
+  async function handleConfirmDeleteAttribute() {
+    if (!confirmDeleteAttr) return;
+    setDeletingAttr(true);
+    setActionFeedback(null);
+    try {
+      if (confirmDeleteAttr.kind === 'pattern') {
+        await deletePattern(confirmDeleteAttr.name);
+        setActionFeedback({
+          type: 'success',
+          text: `ลบลายผ้า "${confirmDeleteAttr.name}" เรียบร้อยแล้ว`,
+        });
+      } else {
+        await deleteColor(confirmDeleteAttr.name);
+        setActionFeedback({
+          type: 'success',
+          text: `ลบสีมาตรฐาน "${confirmDeleteAttr.name}" เรียบร้อยแล้ว`,
+        });
+      }
+      setConfirmDeleteAttr(null);
+      await loadCatalog();
+      onDataChanged?.();
+    } catch (err) {
+      setConfirmDeleteAttr(null);
+      setActionFeedback({
+        type: 'error',
+        text: getErrorMessage(err),
+      });
+    } finally {
+      setDeletingAttr(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       <PageHeader
-        title="รายการสินค้าและรูปภาพ"
-        subtitle="จัดการสินค้า (Product Code, Pattern) ต้นทุนต่อหน่วย ราคาขาย และสีสินค้า (Stock SKU) พร้อมรูปภาพ"
+        eyebrow="แค็ตตาล็อกและรหัส SKU มาตรฐาน"
+        title="รายการสินค้า"
+        subtitle="จัดการสินค้า (Product Code, Pattern) ต้นทุนต่อหน่วย ราคาขาย สีสินค้า (Stock SKU) พร้อมรหัส SKU มาตรฐานและรูปภาพ"
         actions={
-          <button
-            type="button"
-            onClick={openCreateProductModal}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
-            เพิ่มสินค้าใหม่
-          </button>
+          activeTab === 'products' ? (
+            <button
+              type="button"
+              onClick={openCreateProductModal}
+              className="wb-btn-primary"
+            >
+              <Plus className="h-4 w-4" />
+              เพิ่มสินค้าใหม่
+            </button>
+          ) : undefined
+        }
+        tabs={
+          <SegmentedControl<CatalogSubTab>
+            size="md"
+            ariaLabel="หมวดหมู่ย่อยหน้าสินค้า"
+            value={activeTab}
+            onChange={(next) => {
+              setActiveTab(next);
+              setActionFeedback(null);
+            }}
+            options={[
+              {
+                value: 'products',
+                label: 'รายการสินค้า',
+                count: products.length,
+                icon: <Package className="h-3.5 w-3.5" />,
+              },
+              {
+                value: 'attributes',
+                label: 'ลายผ้าและสีมาตรฐาน',
+                count: patterns.length + colors.length,
+                icon: <Palette className="h-3.5 w-3.5" />,
+              },
+            ]}
+          />
         }
       />
 
       {actionFeedback && (
         <div
-          className={`flex items-center justify-between rounded-lg border px-4 py-2.5 text-sm ${
+          role="status"
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-sm ${
             actionFeedback.type === 'success'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
               : 'border-rose-200 bg-rose-50 text-rose-800'
@@ -564,7 +783,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
           <button
             type="button"
             onClick={() => setActionFeedback(null)}
-            className="text-xs underline opacity-80 hover:opacity-100"
+            className="shrink-0 text-xs font-medium underline opacity-80 hover:opacity-100"
           >
             ปิด
           </button>
@@ -572,135 +791,289 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       )}
 
       {loadError && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
           ไม่สามารถโหลดข้อมูลสินค้าได้: {loadError}
         </div>
       )}
 
-      <Card padding="sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-64 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ค้นหา Product Code, ลาย, ชื่อสินค้า, สี หรือหมายเหตุ..."
-              className="w-full rounded-lg border border-stone-300 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
-            />
-          </div>
+      {activeTab === 'products' ? (
+        <>
+          <Card padding="sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative min-w-64 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ค้นหารหัส SKU, Product Code, ลายผ้า, ชื่อสินค้า, สี หรือหมายเหตุ..."
+                  className="wb-input pl-9"
+                />
+              </div>
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-lg border border-stone-300 bg-stone-50 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setStatusFilter('active')}
-                className={`rounded-md px-3 py-1.5 font-medium transition ${
-                  statusFilter === 'active'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                ใช้งานอยู่ (Active)
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter('all')}
-                className={`rounded-md px-3 py-1.5 font-medium transition ${
-                  statusFilter === 'all'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                ทั้งหมด ({products.length})
-              </button>
+              <SegmentedControl<'active' | 'all'>
+                size="sm"
+                ariaLabel="กรองสถานะสินค้า"
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={[
+                  {
+                    value: 'active',
+                    label: 'ใช้งานอยู่',
+                    count: activeProductCount,
+                  },
+                  {
+                    value: 'all',
+                    label: 'ทั้งหมด',
+                    count: products.length,
+                  },
+                ]}
+              />
             </div>
-          </div>
-        </div>
-      </Card>
+          </Card>
 
-      {loading ? (
-        <Card>
-          <div className="py-12 text-center text-sm text-slate-500">
-            กำลังโหลดรายการสินค้า...
-          </div>
-        </Card>
-      ) : filteredProducts.length === 0 ? (
-        <EmptyState
-          icon={<Package className="h-5 w-5" />}
-          title={
-            products.length === 0
-              ? 'ยังไม่มีสินค้าในระบบ'
-              : 'ไม่พบสินค้าที่ตรงกับตัวกรอง'
-          }
-          description={
-            products.length === 0
-              ? 'เริ่มต้นเพิ่มสินค้า (Product Code + Pattern) เพื่อกำหนดต้นทุนและติดตามสต็อกรายสี'
-              : 'ลองเปลี่ยนคำค้นหาหรือเลือกดูสินค้าทั้งหมด'
-          }
-          action={
-            products.length === 0 ? (
+          {loading ? (
+            <Card>
+              <div className="py-12 text-center text-sm text-slate-500">
+                กำลังโหลดรายการสินค้า...
+              </div>
+            </Card>
+          ) : filteredProducts.length === 0 ? (
+            <EmptyState
+              icon={<Package className="h-5 w-5" />}
+              title={
+                products.length === 0
+                  ? 'ยังไม่มีสินค้าในระบบ'
+                  : 'ไม่พบสินค้าที่ตรงกับตัวกรอง'
+              }
+              description={
+                products.length === 0
+                  ? 'เริ่มต้นเพิ่มสินค้า (Product Code + Pattern) เพื่อกำหนดต้นทุนและสร้างรหัส SKU รายสีมาตรฐาน'
+                  : 'ลองเปลี่ยนคำค้นหาหรือเลือกดูสินค้าทั้งหมด'
+              }
+              action={
+                products.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={openCreateProductModal}
+                    className="wb-btn-primary"
+                  >
+                    <Plus className="h-4 w-4" />
+                    เพิ่มสินค้าแรก
+                  </button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <Card padding="none" className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr>
+                      <th className="wb-th w-10 text-center" />
+                      <th className="wb-th">รหัส / ลาย</th>
+                      <th className="wb-th">ชื่อสินค้า</th>
+                      <th className="wb-th text-right">ต้นทุน (Unit Cost)</th>
+                      <th className="wb-th text-right">ราคาขายอ้างอิง</th>
+                      <th className="wb-th text-center">สี (Stock SKU)</th>
+                      <th className="wb-th">สถานะ</th>
+                      <th className="wb-th">หมายเหตุ</th>
+                      <th className="wb-th text-right">จัดการ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredProducts.map((product) => {
+                      const skus = skusByProductId.get(product.id) ?? [];
+                      const isExpanded = expandedProductIds.has(product.id);
+
+                      return (
+                        <ProductGroupRows
+                          key={product.id}
+                          product={product}
+                          skus={skus}
+                          isExpanded={isExpanded}
+                          appDataDir={appDataDir}
+                          uploadingSkuId={uploadingSkuId}
+                          imageVersions={imageVersions}
+                          fileInputRefs={fileInputRefs}
+                          onToggleExpand={() => toggleExpand(product.id)}
+                          onEditProduct={() => openEditProductModal(product)}
+                          onToggleStatus={() =>
+                            void handleToggleProductStatus(product)
+                          }
+                          onAddSku={() => openCreateSkuModal(product)}
+                          onEditSku={(sku) => openEditSkuModal(product, sku)}
+                          onUploadPhoto={(sku, file) =>
+                            void handleUploadPhotoForSku(sku, file)
+                          }
+                          onRequestRemovePhoto={(sku) =>
+                            setConfirmRemovePhotoSku(sku)
+                          }
+                        />
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+        </>
+      ) : (
+        /* Attributes Sub-Tab: Patterns & Colors */
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {/* Patterns Card */}
+          <Card
+            title="ลายผ้ามาตรฐาน (Patterns)"
+            subtitle="ใช้ประกอบรหัส SKU อัตโนมัติ เช่น 3941-ช้าง-ดำ (ลบได้เฉพาะลายที่ยังไม่มีสินค้าใช้งาน)"
+            headerBadge={
+              <Badge variant="neutral">{patterns.length} ลาย</Badge>
+            }
+          >
+            <form
+              onSubmit={(e) => void handleAddAttributePattern(e)}
+              className="mb-4 flex gap-2"
+            >
+              <input
+                type="text"
+                value={attrNewPattern}
+                onChange={(e) => setAttrNewPattern(e.target.value)}
+                placeholder="เพิ่มชื่อลายใหม่ เช่น ช้าง, ดอกไม้, ลายไทย..."
+                className="wb-input flex-1"
+              />
               <button
-                type="button"
-                onClick={openCreateProductModal}
-                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                type="submit"
+                disabled={attrPatternSaving || !attrNewPattern.trim()}
+                className="wb-btn-primary shrink-0"
               >
                 <Plus className="h-4 w-4" />
-                เพิ่มสินค้าแรก
+                {attrPatternSaving ? 'กำลังเพิ่ม...' : 'เพิ่มลาย'}
               </button>
-            ) : undefined
-          }
-        />
-      ) : (
-        <Card padding="none" className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-stone-200 bg-stone-50/80 text-xs font-medium text-slate-500">
-                  <th className="w-10 px-3 py-3" />
-                  <th className="px-4 py-3">รหัส / ลาย</th>
-                  <th className="px-4 py-3">ชื่อสินค้า</th>
-                  <th className="px-4 py-3 text-right">ต้นทุน (Unit Cost)</th>
-                  <th className="px-4 py-3 text-right">ราคาขายอ้างอิง</th>
-                  <th className="px-4 py-3 text-center">สี (Stock SKU)</th>
-                  <th className="px-4 py-3">สถานะ</th>
-                  <th className="px-4 py-3">หมายเหตุ</th>
-                  <th className="px-4 py-3 text-right">จัดการ</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-200">
-                {filteredProducts.map((product) => {
-                  const skus = skusByProductId.get(product.id) ?? [];
-                  const isExpanded = expandedProductIds.has(product.id);
+            </form>
+
+            {patterns.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-xs text-slate-500">
+                ยังไม่มีลายผ้าในระบบ
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                {patterns.map((pat) => {
+                  const isDefaultNone = pat === '(none)';
+                  const usageCount = patternUsageCounts.get(pat) ?? 0;
 
                   return (
-                    <ProductGroupRows
-                      key={product.id}
-                      product={product}
-                      skus={skus}
-                      isExpanded={isExpanded}
-                      appDataDir={appDataDir}
-                      uploadingSkuId={uploadingSkuId}
-                      imageVersions={imageVersions}
-                      fileInputRefs={fileInputRefs}
-                      onToggleExpand={() => toggleExpand(product.id)}
-                      onEditProduct={() => openEditProductModal(product)}
-                      onToggleStatus={() => void handleToggleProductStatus(product)}
-                      onAddSku={() => openCreateSkuModal(product)}
-                      onEditSku={(sku) => openEditSkuModal(product, sku)}
-                      onUploadPhoto={(sku, file) =>
-                        void handleUploadPhotoForSku(sku, file)
-                      }
-                      onRequestRemovePhoto={(sku) =>
-                        setConfirmRemovePhotoSku(sku)
-                      }
-                    />
+                    <li
+                      key={pat}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm transition-colors hover:bg-slate-50/80"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Layers className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <span className="truncate font-medium text-slate-900">
+                          {isDefaultNone ? '(none) — ไม่มีลาย' : pat}
+                        </span>
+                        {isDefaultNone && (
+                          <Badge variant="neutral">ค่าเริ่มต้น</Badge>
+                        )}
+                        {usageCount > 0 && (
+                          <Badge variant="info">
+                            ใช้กับ {usageCount} สินค้า
+                          </Badge>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isDefaultNone}
+                        onClick={() =>
+                          setConfirmDeleteAttr({ kind: 'pattern', name: pat })
+                        }
+                        title={
+                          isDefaultNone
+                            ? 'ไม่สามารถลบค่าเริ่มต้น (none) ได้'
+                            : `ลบลายผ้า ${pat}`
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 transition hover:border-rose-200 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-slate-200 disabled:hover:bg-white"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        ลบ
+                      </button>
+                    </li>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+              </ul>
+            )}
+          </Card>
+
+          {/* Colors Card */}
+          <Card
+            title="สีมาตรฐาน (Colors)"
+            subtitle="ใช้ประกอบรหัส SKU รายสีมาตรฐาน (ลบได้เฉพาะสีที่ยังไม่มี Stock SKU ใช้งาน)"
+            headerBadge={<Badge variant="neutral">{colors.length} สี</Badge>}
+          >
+            <form
+              onSubmit={(e) => void handleAddAttributeColor(e)}
+              className="mb-4 flex gap-2"
+            >
+              <input
+                type="text"
+                value={attrNewColor}
+                onChange={(e) => setAttrNewColor(e.target.value)}
+                placeholder="เพิ่มชื่อสีใหม่ เช่น ดำ, กรม, แดง, เขียว..."
+                className="wb-input flex-1"
+              />
+              <button
+                type="submit"
+                disabled={attrColorSaving || !attrNewColor.trim()}
+                className="wb-btn-primary shrink-0"
+              >
+                <Plus className="h-4 w-4" />
+                {attrColorSaving ? 'กำลังเพิ่ม...' : 'เพิ่มสี'}
+              </button>
+            </form>
+
+            {colors.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-xs text-slate-500">
+                ยังไม่มีสีมาตรฐานในระบบ
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                {colors.map((color) => {
+                  const usageCount = colorUsageCounts.get(color) ?? 0;
+
+                  return (
+                    <li
+                      key={color}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm transition-colors hover:bg-slate-50/80"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Palette className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <span className="truncate font-medium text-slate-900">
+                          {color}
+                        </span>
+                        {usageCount > 0 && (
+                          <Badge variant="info">
+                            ใช้กับ {usageCount} SKU
+                          </Badge>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmDeleteAttr({ kind: 'color', name: color })
+                        }
+                        title={`ลบสี ${color}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 transition hover:border-rose-200 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        ลบ
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+        </div>
       )}
 
       {/* Create / Edit Product Modal */}
@@ -713,8 +1086,21 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       >
         <form onSubmit={(e) => void handleSaveProduct(e)} className="space-y-4">
           {productError && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-800">
               {productError}
+            </div>
+          )}
+
+          {editingProduct && editingProductAutoSkuCount > 0 && (
+            <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50/80 px-3 py-2 text-xs text-sky-900">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-700" />
+              <span>
+                การเปลี่ยนรหัสสินค้าหรือลายผ้าจะอัปเดตรหัส SKU มาตรฐานอัตโนมัติให้{' '}
+                <strong className="tabular-nums">
+                  {editingProductAutoSkuCount} สี
+                </strong>{' '}
+                (สีที่ตั้งค่า &quot;กำหนด SKU เอง&quot; จะคงเดิม)
+              </span>
             </div>
           )}
 
@@ -733,7 +1119,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                   }))
                 }
                 placeholder="เช่น 3941"
-                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className="wb-input"
                 required
               />
             </div>
@@ -756,7 +1142,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 onChange={(e) =>
                   setProductForm((prev) => ({ ...prev, pattern: e.target.value }))
                 }
-                className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className="wb-input"
               >
                 {patterns.map((pat) => (
                   <option key={pat} value={pat}>
@@ -772,13 +1158,13 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                     value={newPatternName}
                     onChange={(e) => setNewPatternName(e.target.value)}
                     placeholder="ชื่อลายใหม่ เช่น ลายไทย"
-                    className="flex-1 rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs focus:border-slate-500 focus:outline-none"
+                    className="wb-input flex-1 py-1.5 text-xs"
                   />
                   <button
                     type="button"
                     onClick={() => void handleQuickAddPattern()}
                     disabled={patternSaving || !newPatternName.trim()}
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                    className="wb-btn-primary px-3 py-1.5 text-xs"
                   >
                     {patternSaving ? '...' : 'เพิ่ม'}
                   </button>
@@ -798,7 +1184,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 setProductForm((prev) => ({ ...prev, name: e.target.value }))
               }
               placeholder="เช่น กางเกงช้าง ขายาว"
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+              className="wb-input"
             />
           </div>
 
@@ -819,7 +1205,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                   }))
                 }
                 placeholder="เว้นว่างได้"
-                className="tabular-nums w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className="wb-input tabular-nums"
               />
             </div>
 
@@ -839,7 +1225,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                   }))
                 }
                 placeholder="เว้นว่างได้"
-                className="tabular-nums w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className="wb-input tabular-nums"
               />
             </div>
 
@@ -855,7 +1241,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                     status: e.target.value as ProductStatus,
                   }))
                 }
-                className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className="wb-input"
               >
                 <option value="active">ใช้งาน (Active)</option>
                 <option value="inactive">ปิดใช้งาน (Inactive)</option>
@@ -874,23 +1260,23 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 setProductForm((prev) => ({ ...prev, note: e.target.value }))
               }
               placeholder="บันทึกเพิ่มเติมเกี่ยวกับเนื้อผ้าหรือรุ่น..."
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+              className="wb-input"
             />
           </div>
 
-          <div className="flex justify-end gap-2.5 border-t border-stone-200 pt-4">
+          <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
             <button
               type="button"
               onClick={() => setProductModalOpen(false)}
               disabled={productSaving}
-              className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-stone-100 disabled:opacity-50"
+              className="wb-btn-secondary"
             >
               ยกเลิก
             </button>
             <button
               type="submit"
               disabled={productSaving}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="wb-btn-primary"
             >
               {productSaving ? 'กำลังบันทึก...' : 'บันทึกข้อมูลสินค้า'}
             </button>
@@ -918,7 +1304,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       >
         <form onSubmit={(e) => void handleSaveSku(e)} className="space-y-4">
           {skuError && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-800">
               {skuError}
             </div>
           )}
@@ -941,7 +1327,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
               onChange={(e) =>
                 setSkuForm((prev) => ({ ...prev, color: e.target.value }))
               }
-              className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+              className="wb-input"
               required
             >
               <option value="" disabled>
@@ -961,16 +1347,93 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                   value={newColorName}
                   onChange={(e) => setNewColorName(e.target.value)}
                   placeholder="ชื่อสีใหม่ เช่น ม่วง"
-                  className="flex-1 rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs focus:border-slate-500 focus:outline-none"
+                  className="wb-input flex-1 py-1.5 text-xs"
                 />
                 <button
                   type="button"
                   onClick={() => void handleQuickAddColor()}
                   disabled={colorSaving || !newColorName.trim()}
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  className="wb-btn-primary px-3 py-1.5 text-xs"
                 >
                   {colorSaving ? '...' : 'เพิ่ม'}
                 </button>
+              </div>
+            )}
+          </div>
+
+          {/* Standardized SKU Preview + Custom Override Toggle */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                {skuForm.is_custom_sku ? (
+                  <Unlock className="h-3.5 w-3.5 text-amber-600" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 text-slate-500" />
+                )}
+                <span>รหัส SKU มาตรฐาน (Stock SKU Code)</span>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={skuForm.is_custom_sku}
+                  onChange={(e) => handleToggleCustomSku(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-500"
+                />
+                <span>กำหนด SKU เอง</span>
+              </label>
+            </div>
+
+            {!skuForm.is_custom_sku ? (
+              <div className="mt-2.5 space-y-1.5">
+                <div className="flex items-center gap-2">
+                  {liveAutoSkuPreview ? (
+                    <SkuCodePill
+                      skuCode={liveAutoSkuPreview}
+                      size="md"
+                      copyable={false}
+                    />
+                  ) : (
+                    <span className="rounded-md border border-dashed border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-400">
+                      เลือกสีเพื่อดูตัวอย่างรหัส SKU อัตโนมัติ
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                    <Sparkles className="h-3 w-3" />
+                    สร้างอัตโนมัติ
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-500">
+                  ระบบสร้างจากรูปแบบ{' '}
+                  <code className="rounded bg-white px-1 py-0.5 font-mono text-slate-700">
+                    รหัส-ลาย-สี
+                  </code>{' '}
+                  (หรือ{' '}
+                  <code className="rounded bg-white px-1 py-0.5 font-mono text-slate-700">
+                    รหัส-สี
+                  </code>{' '}
+                  เมื่อไม่มีลาย) และอัปเดตอัตโนมัติหากมีการแก้ไขรหัสสินค้า ลาย หรือสี
+                </p>
+              </div>
+            ) : (
+              <div className="mt-2.5 space-y-1.5">
+                <input
+                  type="text"
+                  value={skuForm.sku_code}
+                  onChange={(e) =>
+                    setSkuForm((prev) => ({
+                      ...prev,
+                      sku_code: e.target.value,
+                    }))
+                  }
+                  placeholder={liveAutoSkuPreview || 'ระบุรหัส SKU เอง เช่น 3941-SPECIAL-BLK'}
+                  className="wb-input font-mono text-sm"
+                  required={skuForm.is_custom_sku}
+                />
+                <p className="text-[11px] leading-relaxed text-amber-800">
+                  โหมดกำหนดเอง: รหัส SKU นี้จะไม่เปลี่ยนอัตโนมัติเมื่อแก้ไขรหัสสินค้าหรือลายผ้า
+                  และต้องไม่ซ้ำกับ SKU อื่นในระบบ
+                </p>
               </div>
             )}
           </div>
@@ -991,7 +1454,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                     low_stock_threshold: e.target.value,
                   }))
                 }
-                className="tabular-nums w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className="wb-input tabular-nums"
                 required
               />
             </div>
@@ -1008,7 +1471,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                     status: e.target.value as ProductStatus,
                   }))
                 }
-                className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className="wb-input"
               >
                 <option value="active">ใช้งาน (Active)</option>
                 <option value="inactive">ปิดใช้งาน (Inactive)</option>
@@ -1024,7 +1487,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
               type="file"
               accept="image/*"
               onChange={(e) => setSkuPendingFile(e.target.files?.[0] ?? null)}
-              className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border file:border-stone-300 file:bg-stone-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-stone-100"
+              className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-300 file:bg-slate-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-100"
             />
             {skuPendingFile && (
               <p className="mt-1 text-xs text-emerald-700">
@@ -1044,23 +1507,23 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 setSkuForm((prev) => ({ ...prev, note: e.target.value }))
               }
               placeholder="หมายเหตุเพิ่มเติม..."
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+              className="wb-input"
             />
           </div>
 
-          <div className="flex justify-end gap-2.5 border-t border-stone-200 pt-4">
+          <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
             <button
               type="button"
               onClick={() => setSkuModalOpen(false)}
               disabled={skuSaving}
-              className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-stone-100 disabled:opacity-50"
+              className="wb-btn-secondary"
             >
               ยกเลิก
             </button>
             <button
               type="submit"
               disabled={skuSaving}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="wb-btn-primary"
             >
               {skuSaving ? 'กำลังบันทึก...' : 'บันทึกสีสินค้า'}
             </button>
@@ -1073,7 +1536,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         title="ยืนยันการลบรูปภาพ"
         message={
           confirmRemovePhotoSku
-            ? `ต้องการลบรูปภาพของสี "${confirmRemovePhotoSku.color}" ออกจากเครื่องใช่หรือไม่?`
+            ? `ต้องการลบรูปภาพของสี "${confirmRemovePhotoSku.color}" (${confirmRemovePhotoSku.sku_code}) ออกจากเครื่องใช่หรือไม่?`
             : ''
         }
         confirmLabel="ลบรูปภาพ"
@@ -1081,6 +1544,25 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         loading={removingPhoto}
         onConfirm={() => void handleConfirmRemovePhoto()}
         onCancel={() => setConfirmRemovePhotoSku(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteAttr !== null}
+        title={
+          confirmDeleteAttr?.kind === 'pattern'
+            ? 'ยืนยันการลบลายผ้า'
+            : 'ยืนยันการลบสีมาตรฐาน'
+        }
+        message={
+          confirmDeleteAttr
+            ? `ต้องการลบ${confirmDeleteAttr.kind === 'pattern' ? 'ลายผ้า' : 'สีมาตรฐาน'} "${confirmDeleteAttr.name}" ออกจากรายการมาตรฐานใช่หรือไม่? (หากมีการใช้งานอยู่ระบบจะไม่อนุญาตให้ลบ)`
+            : ''
+        }
+        confirmLabel="ยืนยันลบ"
+        variant="danger"
+        loading={deletingAttr}
+        onConfirm={() => void handleConfirmDeleteAttribute()}
+        onCancel={() => setConfirmDeleteAttr(null)}
       />
     </div>
   );
@@ -1122,8 +1604,8 @@ function ProductGroupRows({
   return (
     <>
       <tr
-        className={`transition hover:bg-stone-50/80 ${
-          product.status === 'inactive' ? 'bg-stone-50/50 opacity-75' : ''
+        className={`transition-colors hover:bg-slate-50/90 ${
+          product.status === 'inactive' ? 'bg-slate-50/50 opacity-75' : ''
         }`}
       >
         <td className="px-3 py-3 text-center">
@@ -1131,7 +1613,7 @@ function ProductGroupRows({
             type="button"
             onClick={onToggleExpand}
             aria-label={isExpanded ? 'ซ่อนรายการสี' : 'แสดงรายการสี'}
-            className="rounded-md p-1 text-slate-500 transition hover:bg-stone-200/70 hover:text-slate-900"
+            className="rounded-md p-1 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900"
           >
             {isExpanded ? (
               <ChevronDown className="h-4 w-4" />
@@ -1171,13 +1653,16 @@ function ProductGroupRows({
           <button
             type="button"
             onClick={onToggleExpand}
-            className="tabular-nums inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-xs font-medium text-slate-700 hover:bg-stone-100"
+            className="tabular-nums inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
           >
             {skus.length} สี
           </button>
         </td>
         <td className="px-4 py-3">
-          <Badge variant={product.status === 'active' ? 'success' : 'neutral'}>
+          <Badge
+            dot
+            variant={product.status === 'active' ? 'success' : 'neutral'}
+          >
             {product.status === 'active' ? 'ใช้งาน' : 'ปิดใช้งาน'}
           </Badge>
         </td>
@@ -1189,21 +1674,21 @@ function ProductGroupRows({
             <button
               type="button"
               onClick={onAddSku}
-              className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-stone-100"
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
             >
               + เพิ่มสี
             </button>
             <button
               type="button"
               onClick={onEditProduct}
-              className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-stone-100"
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
             >
               แก้ไข
             </button>
             <button
               type="button"
               onClick={onToggleStatus}
-              className="rounded-lg px-2 py-1 text-xs text-slate-500 transition hover:bg-stone-100 hover:text-slate-800"
+              className="rounded-lg px-2 py-1 text-xs text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
             >
               {product.status === 'active' ? 'ปิด' : 'เปิด'}
             </button>
@@ -1212,18 +1697,18 @@ function ProductGroupRows({
       </tr>
 
       {isExpanded && (
-        <tr className="bg-stone-50/75">
+        <tr className="bg-slate-50/70">
           <td colSpan={9} className="px-6 py-4">
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-slate-700">
-                  รายการสีและรูปภาพ (Stock SKU) — {product.product_code} (
+                  รายการสีและรหัส SKU มาตรฐาน — {product.product_code} (
                   {product.pattern})
                 </div>
                 <button
                   type="button"
                   onClick={onAddSku}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                  className="wb-btn-primary px-3 py-1.5 text-xs"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   เพิ่มสีใหม่
@@ -1231,12 +1716,12 @@ function ProductGroupRows({
               </div>
 
               {skus.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-stone-300 bg-stone-50 px-4 py-6 text-center text-xs text-slate-500">
+                <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-xs text-slate-500">
                   ยังไม่มีสี (Stock SKU) สำหรับสินค้านี้ — กด &quot;+ เพิ่มสีใหม่&quot;
-                  เพื่อเริ่มติดตามสต็อกและแนบรูปภาพรายสี
+                  เพื่อสร้างรหัส SKU มาตรฐานและแนบรูปภาพรายสี
                 </div>
               ) : (
-                <div className="divide-y divide-stone-200">
+                <div className="divide-y divide-slate-100">
                   {skus.map((sku) => {
                     const isUploading = uploadingSkuId === sku.id;
 
@@ -1254,11 +1739,17 @@ function ProductGroupRows({
                             cacheKey={imageVersions[sku.id]}
                           />
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-semibold text-slate-900">
                                 สี{sku.color}
                               </span>
+                              <SkuCodePill
+                                skuCode={sku.sku_code}
+                                isCustom={Boolean(sku.is_custom_sku)}
+                                size="sm"
+                              />
                               <Badge
+                                dot
                                 variant={
                                   sku.status === 'active' ? 'success' : 'neutral'
                                 }
@@ -1266,7 +1757,7 @@ function ProductGroupRows({
                                 {sku.status === 'active' ? 'ใช้งาน' : 'ปิดใช้งาน'}
                               </Badge>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                               <span className="tabular-nums">
                                 แจ้งเตือนต่ำกว่า: ≤ {sku.low_stock_threshold} ชิ้น
                               </span>
@@ -1292,7 +1783,7 @@ function ProductGroupRows({
                             type="button"
                             disabled={isUploading}
                             onClick={() => fileInputRefs.current[sku.id]?.click()}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-stone-100 disabled:opacity-50"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
                           >
                             <Upload className="h-3.5 w-3.5" />
                             {isUploading
@@ -1316,7 +1807,7 @@ function ProductGroupRows({
                           <button
                             type="button"
                             onClick={() => onEditSku(sku)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-stone-100"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                             แก้ไข

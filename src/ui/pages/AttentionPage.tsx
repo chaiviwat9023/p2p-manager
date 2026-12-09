@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BookmarkCheck,
   CheckCircle2,
   Link2,
   Loader2,
-  Palette,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
+  Sparkles,
   Tag,
+  Trash2,
 } from 'lucide-react';
 import {
+  formatStandardSku,
   normalizeMatchKey,
   normalizePattern,
   type AttentionIssueType,
@@ -19,27 +22,38 @@ import {
 import {
   addColor,
   addPattern,
+  deleteSkuAlias,
   listColors,
   listNeedsAttentionLines,
   listPatterns,
-  listProducts,
-  listStockSkus,
+  listSkuAliases,
+  listStockSkusWithProduct,
   type AttentionLineRow,
-  type ProductRow,
   type SkuAliasMatchType,
-  type StockSkuRow,
+  type SkuAliasRow,
+  type StockSkuWithProduct,
 } from '../../db';
 import {
-  assignLineToProduct,
-  quickAddProductAndResolve,
-  resolveLineColor,
+  assignLineToStockSku,
+  quickAddProductSkuAndResolve,
+  reResolveAllUnresolvedLines,
+  updateProductCostAndResolve,
   type ReResolveResult,
 } from '../../services';
+import {
+  Badge,
+  Card,
+  EmptyState,
+  PageHeader,
+  SegmentedControl,
+  SkuCodePill,
+} from '../components';
 
 export interface AttentionPageProps {
   onResolved?: () => void;
 }
 
+type AttentionTopTab = 'queue' | 'aliases';
 type IssueFilterTab = 'all' | AttentionIssueType;
 
 function formatNumber(value: number): string {
@@ -64,25 +78,23 @@ function formatRematchSummary(
 ): string {
   if (!rematch) return baseText;
   const extras: string[] = [];
-  if (rematch.productUpdatedCount > 0) {
-    extras.push(`จับคู่สินค้าอัตโนมัติเพิ่ม ${rematch.productUpdatedCount} รายการ`);
-  }
-  if (rematch.colorUpdatedCount > 0) {
-    extras.push(`จับคู่สีอัตโนมัติเพิ่ม ${rematch.colorUpdatedCount} รายการ`);
+  if (rematch.skuUpdatedCount > 0) {
+    extras.push(`จับคู่ SKU อัตโนมัติเพิ่ม ${formatNumber(rematch.skuUpdatedCount)} รายการ`);
   }
   if (rematch.costSyncedCount > 0) {
-    extras.push(`อัปเดตต้นทุนย้อนหลัง ${rematch.costSyncedCount} รายการ`);
+    extras.push(`อัปเดตต้นทุนย้อนหลัง ${formatNumber(rematch.costSyncedCount)} รายการ`);
   }
   if (extras.length === 0) return baseText;
   return `${baseText} (${extras.join(' · ')})`;
 }
 
-interface AssignProductFormProps {
+interface AssignStockSkuFormProps {
   row: AttentionLineRow;
-  products: ProductRow[];
+  stockSkus: StockSkuWithProduct[];
+  onSwitchToQuickAdd: () => void;
   onSubmit: (payload: {
     lineId: number;
-    productId: number;
+    stockSkuId: number;
     saveSkuAlias: boolean;
     aliasMatchType: SkuAliasMatchType;
     channelScope: string | null;
@@ -91,13 +103,18 @@ interface AssignProductFormProps {
   }) => Promise<void>;
 }
 
-function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) {
+function AssignStockSkuForm({
+  row,
+  stockSkus,
+  onSwitchToQuickAdd,
+  onSubmit,
+}: AssignStockSkuFormProps) {
   const hasSellerSku = normalizeMatchKey(row.seller_sku_raw).length > 0;
   const hasProductName = normalizeMatchKey(row.product_name_raw).length > 0;
   const canSaveAlias = hasSellerSku || hasProductName;
 
-  const [productQuery, setProductQuery] = useState('');
-  const [selectedProductId, setSelectedProductId] = useState<string>('');
+  const [skuQuery, setSkuQuery] = useState('');
+  const [selectedSkuId, setSelectedSkuId] = useState<string>('');
   const [saveSkuAlias, setSaveSkuAlias] = useState<boolean>(canSaveAlias);
   const [matchType, setMatchType] = useState<SkuAliasMatchType>(
     hasSellerSku ? 'seller_sku' : 'product_name',
@@ -106,26 +123,31 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
   const [isSaving, setIsSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const filteredProducts = useMemo(() => {
-    const q = normalizeMatchKey(productQuery);
-    if (!q) return products;
-    return products.filter((p) => {
+  const filteredSkus = useMemo(() => {
+    const q = normalizeMatchKey(skuQuery);
+    if (!q) return stockSkus;
+    return stockSkus.filter((s) => {
       const hay = normalizeMatchKey(
-        `${p.product_code} ${p.pattern} ${p.name}`,
+        `${s.sku_code} ${s.product_code} ${s.pattern} ${s.color} ${s.product_name}`,
       );
       return hay.includes(q);
     });
-  }, [products, productQuery]);
+  }, [stockSkus, skuQuery]);
 
   const effectiveSelectedId = useMemo(() => {
     if (
-      selectedProductId &&
-      filteredProducts.some((p) => String(p.id) === selectedProductId)
+      selectedSkuId &&
+      filteredSkus.some((s) => String(s.id) === selectedSkuId)
     ) {
-      return selectedProductId;
+      return selectedSkuId;
     }
-    return filteredProducts[0] ? String(filteredProducts[0].id) : '';
-  }, [filteredProducts, selectedProductId]);
+    return filteredSkus[0] ? String(filteredSkus[0].id) : '';
+  }, [filteredSkus, selectedSkuId]);
+
+  const selectedSku = useMemo(
+    () => filteredSkus.find((s) => String(s.id) === effectiveSelectedId) ?? null,
+    [effectiveSelectedId, filteredSkus],
+  );
 
   const aliasPreview = useMemo(() => {
     if (!saveSkuAlias) return '';
@@ -136,9 +158,9 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const productIdNum = Number(effectiveSelectedId);
-    if (!Number.isInteger(productIdNum) || productIdNum <= 0) {
-      setLocalError('กรุณาเลือกสินค้าที่ต้องการผูก');
+    const skuIdNum = Number(effectiveSelectedId);
+    if (!Number.isInteger(skuIdNum) || skuIdNum <= 0) {
+      setLocalError('กรุณาเลือก Stock SKU ที่ต้องการผูก');
       return;
     }
 
@@ -147,7 +169,7 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
     try {
       await onSubmit({
         lineId: row.id,
-        productId: productIdNum,
+        stockSkuId: skuIdNum,
         saveSkuAlias: canSaveAlias && saveSkuAlias,
         aliasMatchType: matchType,
         channelScope: channelScope === 'channel' ? row.channel : null,
@@ -155,7 +177,9 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
         productNameRaw: row.product_name_raw,
       });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'ไม่สามารถผูกสินค้าได้');
+      setLocalError(
+        err instanceof Error ? err.message : 'ไม่สามารถผูก Stock SKU ได้',
+      );
     } finally {
       setIsSaving(false);
     }
@@ -164,46 +188,71 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      className="rounded-lg border border-stone-200 bg-stone-50/70 p-3.5"
+      className="rounded-xl border border-slate-200 bg-slate-50/75 p-4"
     >
-      <div className="flex items-center gap-2 text-xs font-semibold text-stone-800">
-        <Link2 className="h-4 w-4 text-stone-600" />
-        <span>ผูกกับสินค้าในแค็ตตาล็อก (Assign Product)</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+          <Link2 className="h-4 w-4 text-slate-600" aria-hidden="true" />
+          <span>ผูกกับ Stock SKU ที่มีอยู่แล้ว</span>
+        </div>
+        <button
+          type="button"
+          onClick={onSwitchToQuickAdd}
+          className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-900"
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>สร้างสินค้า/สีใหม่ (Quick-Add)</span>
+        </button>
       </div>
 
-      {products.length === 0 ? (
-        <p className="mt-2 text-xs text-amber-800">
-          ยังไม่มีสินค้าในแค็ตตาล็อก กรุณาเพิ่มสินค้าในหน้ารายการสินค้าก่อน
-        </p>
+      {stockSkus.length === 0 ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+          <span>ยังไม่มี Stock SKU ในระบบ คุณสามารถสร้างสินค้าและสีใหม่ได้ทันที</span>
+          <button
+            type="button"
+            onClick={onSwitchToQuickAdd}
+            className="wb-btn-accent px-3 py-1.5 text-xs"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>สร้างสินค้า/สีใหม่</span>
+          </button>
+        </div>
       ) : (
         <div className="mt-3 space-y-3">
           <div className="grid gap-2.5 sm:grid-cols-12">
-            <div className="sm:col-span-4">
+            <div className="relative sm:col-span-5">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
               <input
                 type="text"
-                value={productQuery}
-                onChange={(e) => setProductQuery(e.target.value)}
-                placeholder="ค้นหารหัส / ลาย / ชื่อ..."
-                className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs text-stone-900 focus:border-stone-500 focus:outline-none"
+                value={skuQuery}
+                onChange={(e) => setSkuQuery(e.target.value)}
+                placeholder="ค้นหา SKU / รหัส / ลาย / สี / ชื่อ..."
+                className="wb-input py-2 pl-8 text-xs"
               />
             </div>
-            <div className="sm:col-span-8">
+            <div className="sm:col-span-7">
               <select
                 value={effectiveSelectedId}
-                onChange={(e) => setSelectedProductId(e.target.value)}
-                className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs text-stone-900 focus:border-stone-500 focus:outline-none"
+                onChange={(e) => setSelectedSkuId(e.target.value)}
+                className="wb-input py-2 text-xs"
               >
-                {filteredProducts.length === 0 ? (
-                  <option value="">ไม่พบสินค้าที่ตรงกับคำค้นหา</option>
+                {filteredSkus.length === 0 ? (
+                  <option value="">ไม่พบ Stock SKU ที่ตรงกับคำค้นหา</option>
                 ) : (
-                  filteredProducts.map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.product_code} ({p.pattern})
-                      {p.name ? ` — ${p.name}` : ''}
-                      {p.unit_cost != null
-                        ? ` · ทุน ฿${formatCurrency(p.unit_cost)}`
+                  filteredSkus.map((sku) => (
+                    <option key={sku.id} value={String(sku.id)}>
+                      {sku.sku_code} · {sku.product_code}
+                      {sku.pattern !== '(none)' ? ` (${sku.pattern})` : ''} สี{sku.color}
+                      {sku.product_name ? ` — ${sku.product_name}` : ''}
+                      {sku.unit_cost != null
+                        ? ` · ทุน ฿${formatCurrency(sku.unit_cost)}`
                         : ' · ยังไม่ตั้งต้นทุน'}
-                      {p.status === 'inactive' ? ' [ปิดใช้งาน]' : ''}
+                      {sku.status === 'inactive' || sku.product_status === 'inactive'
+                        ? ' [ปิดใช้งาน]'
+                        : ''}
                     </option>
                   ))
                 )}
@@ -211,31 +260,53 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
             </div>
           </div>
 
-          <div className="rounded-md border border-stone-200 bg-white px-3 py-2.5">
-            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-stone-800">
+          {selectedSku && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/80 bg-white px-3 py-2 text-xs text-slate-600">
+              <span className="text-[11px] font-medium text-slate-500">SKU ที่เลือก:</span>
+              <SkuCodePill
+                skuCode={selectedSku.sku_code}
+                isCustom={selectedSku.is_custom_sku === 1}
+              />
+              <span className="text-slate-400">·</span>
+              <span>
+                {selectedSku.product_code}
+                {selectedSku.pattern !== '(none)' ? ` · ลาย ${selectedSku.pattern}` : ''} · สี
+                {selectedSku.color}
+              </span>
+              {selectedSku.unit_cost != null ? (
+                <Badge variant="success">ทุน ฿{formatCurrency(selectedSku.unit_cost)}</Badge>
+              ) : (
+                <Badge variant="warning">ยังไม่ตั้งต้นทุน</Badge>
+              )}
+            </div>
+          )}
+
+          {/* Teachable SKU Alias option */}
+          <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-800">
               <input
                 type="checkbox"
                 checked={canSaveAlias && saveSkuAlias}
                 disabled={!canSaveAlias}
                 onChange={(e) => setSaveSkuAlias(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-stone-300 text-stone-900 focus:ring-stone-600"
+                className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-600"
               />
-              <span>จำกฎ SKU Alias ถาวร (นำเข้าครั้งต่อไปจับคู่ให้อัตโนมัติ)</span>
+              <span>จำกฎ SKU Alias ถาวร (นำเข้าครั้งต่อไปจับคู่เข้า Stock SKU นี้อัตโนมัติ)</span>
             </label>
 
             {!canSaveAlias && (
-              <p className="mt-1 text-[11px] text-stone-500">
+              <p className="mt-1 text-[11px] text-slate-500">
                 รายการนี้ไม่มีทั้ง Seller SKU และชื่อสินค้า จึงไม่สามารถสร้างกฎ Alias ได้
               </p>
             )}
 
             {canSaveAlias && saveSkuAlias && (
-              <div className="mt-2.5 grid gap-2.5 border-t border-stone-100 pt-2.5 sm:grid-cols-2">
+              <div className="mt-2.5 grid gap-2.5 border-t border-slate-100 pt-2.5 sm:grid-cols-2">
                 <div>
-                  <span className="block text-[11px] font-medium text-stone-500">
+                  <span className="block text-[11px] font-medium text-slate-500">
                     จับคู่จากคอลัมน์
                   </span>
-                  <div className="mt-1 flex flex-wrap gap-3 text-xs text-stone-800">
+                  <div className="mt-1 flex flex-wrap gap-3 text-xs text-slate-800">
                     <label
                       className={`inline-flex items-center gap-1.5 ${
                         hasSellerSku ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'
@@ -270,10 +341,10 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
                 </div>
 
                 <div>
-                  <span className="block text-[11px] font-medium text-stone-500">
+                  <span className="block text-[11px] font-medium text-slate-500">
                     ขอบเขตช่องทาง
                   </span>
-                  <div className="mt-1 flex flex-wrap gap-3 text-xs text-stone-800">
+                  <div className="mt-1 flex flex-wrap gap-3 text-xs text-slate-800">
                     <label className="inline-flex cursor-pointer items-center gap-1.5">
                       <input
                         type="radio"
@@ -292,14 +363,17 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
                         checked={channelScope === 'all'}
                         onChange={() => setChannelScope('all')}
                       />
-                      <span>ทุกช่องทาง</span>
+                      <span>ทุกช่องทาง (*)</span>
                     </label>
                   </div>
                 </div>
 
                 {aliasPreview && (
-                  <p className="text-[11px] text-stone-500 sm:col-span-2">
-                    คีย์ที่จดจำ: <code className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-stone-800">{aliasPreview}</code>
+                  <p className="text-[11px] text-slate-500 sm:col-span-2">
+                    คีย์ที่จดจำ:{' '}
+                    <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-800">
+                      {aliasPreview}
+                    </code>
                   </p>
                 )}
               </div>
@@ -314,14 +388,14 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
             <button
               type="submit"
               disabled={isSaving || !effectiveSelectedId}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-60"
+              className="wb-btn-primary px-4 py-2 text-xs"
             >
               {isSaving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <CheckCircle2 className="h-3.5 w-3.5" />
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>ผูกสินค้าและบันทึก</span>
+              <span>ผูก Stock SKU และบันทึก</span>
             </button>
           </div>
         </div>
@@ -330,21 +404,24 @@ function AssignProductForm({ row, products, onSubmit }: AssignProductFormProps) 
   );
 }
 
-interface QuickAddCostFormProps {
+interface QuickAddSkuFormProps {
   row: AttentionLineRow;
   patterns: string[];
-  products: ProductRow[];
+  colors: string[];
+  hasExistingSkus: boolean;
+  onSwitchToAssign: () => void;
   onAddPattern: (name: string) => Promise<string>;
+  onAddColor: (name: string) => Promise<string>;
   onQuickAdd: (payload: {
+    lineId: number;
     product_code: string;
     pattern: string;
     name: string;
+    color: string;
     unit_cost: number;
     sale_price: number | null;
-  }) => Promise<void>;
-  onAssignExisting: (payload: {
-    lineId: number;
-    productId: number;
+    sku_code?: string;
+    is_custom_sku: boolean;
     saveSkuAlias: boolean;
     aliasMatchType: SkuAliasMatchType;
     channelScope: string | null;
@@ -353,34 +430,43 @@ interface QuickAddCostFormProps {
   }) => Promise<void>;
 }
 
-function QuickAddCostForm({
+function QuickAddSkuForm({
   row,
   patterns,
-  products,
+  colors,
+  hasExistingSkus,
+  onSwitchToAssign,
   onAddPattern,
+  onAddColor,
   onQuickAdd,
-  onAssignExisting,
-}: QuickAddCostFormProps) {
-  const existingProductMode = row.product_id !== null;
-  const [useAssignFallback, setUseAssignFallback] = useState(false);
+}: QuickAddSkuFormProps) {
+  const hasSellerSku = normalizeMatchKey(row.seller_sku_raw).length > 0;
+  const hasProductName = normalizeMatchKey(row.product_name_raw).length > 0;
+  const canSaveAlias = hasSellerSku || hasProductName;
 
-  const initialCode = row.product_code ?? row.parsed_code ?? '';
-  const initialPattern = normalizePattern(row.pattern ?? row.parsed_pattern);
-  const initialName = row.product_name ?? row.product_name_raw ?? '';
+  const [productCode, setProductCode] = useState('');
+  const [pattern, setPattern] = useState<string>(patterns[0] ?? '(none)');
+  const [color, setColor] = useState<string>(colors[0] ?? '');
+  const [name, setName] = useState<string>(row.product_name_raw ?? '');
+  const [unitCostStr, setUnitCostStr] = useState('');
+  const [salePriceStr, setSalePriceStr] = useState('');
 
-  const [productCode, setProductCode] = useState(initialCode);
-  const [pattern, setPattern] = useState(initialPattern);
-  const [name, setName] = useState(initialName);
-  const [unitCostStr, setUnitCostStr] = useState(
-    row.unit_cost != null ? String(row.unit_cost) : '',
+  const [isCustomSku, setIsCustomSku] = useState(false);
+  const [customSkuCode, setCustomSkuCode] = useState('');
+
+  const [saveSkuAlias, setSaveSkuAlias] = useState<boolean>(canSaveAlias);
+  const [matchType, setMatchType] = useState<SkuAliasMatchType>(
+    hasSellerSku ? 'seller_sku' : 'product_name',
   );
-  const [salePriceStr, setSalePriceStr] = useState(
-    row.sale_price != null ? String(row.sale_price) : '',
-  );
+  const [channelScope, setChannelScope] = useState<'channel' | 'all'>('channel');
 
   const [showNewPatternInput, setShowNewPatternInput] = useState(false);
   const [newPatternName, setNewPatternName] = useState('');
   const [isAddingPattern, setIsAddingPattern] = useState(false);
+
+  const [showNewColorInput, setShowNewColorInput] = useState(false);
+  const [newColorName, setNewColorName] = useState('');
+  const [isAddingColor, setIsAddingColor] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -390,6 +476,23 @@ function QuickAddCostForm({
     if (pattern) set.add(pattern);
     return Array.from(set);
   }, [pattern, patterns]);
+
+  const colorOptions = useMemo(() => {
+    const set = new Set<string>(colors);
+    if (color) set.add(color);
+    return Array.from(set);
+  }, [color, colors]);
+
+  const effectiveColor = color || colorOptions[0] || '';
+
+  const autoSkuPreview = useMemo(() => {
+    const trimmedCode = productCode.trim();
+    const trimmedColor = effectiveColor.trim();
+    if (!trimmedCode || !trimmedColor) return '';
+    return formatStandardSku(trimmedCode, pattern, trimmedColor);
+  }, [effectiveColor, pattern, productCode]);
+
+  const displaySkuPreview = isCustomSku ? customSkuCode.trim() : autoSkuPreview;
 
   const handleCreatePattern = async () => {
     const trimmed = newPatternName.trim();
@@ -408,11 +511,39 @@ function QuickAddCostForm({
     }
   };
 
+  const handleCreateColor = async () => {
+    const trimmed = newColorName.trim();
+    if (!trimmed) return;
+    setIsAddingColor(true);
+    setLocalError(null);
+    try {
+      const added = await onAddColor(trimmed);
+      setColor(added);
+      setNewColorName('');
+      setShowNewColorInput(false);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'เพิ่มสีใหม่ไม่สำเร็จ');
+    } finally {
+      setIsAddingColor(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedCode = productCode.trim();
     if (!trimmedCode) {
       setLocalError('กรุณาระบุรหัสสินค้า (Product Code)');
+      return;
+    }
+
+    const trimmedColor = effectiveColor.trim();
+    if (!trimmedColor) {
+      setLocalError('กรุณาเลือกสีหรือเพิ่มสีใหม่');
+      return;
+    }
+
+    if (isCustomSku && !customSkuCode.trim()) {
+      setLocalError('กรุณาระบุรหัส SKU กำหนดเอง หรือปิดตัวเลือกกำหนด SKU เอง');
       return;
     }
 
@@ -430,7 +561,7 @@ function QuickAddCostForm({
     if (salePriceStr.trim() !== '') {
       const val = Number(salePriceStr.trim());
       if (!Number.isFinite(val) || val < 0) {
-        setLocalError('ราคาขาย (Catalog Sale Price) ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+        setLocalError('ราคาขายอ้างอิงต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
         return;
       }
       parsedSalePrice = val;
@@ -440,101 +571,129 @@ function QuickAddCostForm({
     setIsSaving(true);
     try {
       await onQuickAdd({
+        lineId: row.id,
         product_code: trimmedCode,
         pattern: normalizePattern(pattern),
         name: name.trim(),
+        color: trimmedColor,
         unit_cost: parsedCost,
         sale_price: parsedSalePrice,
+        sku_code: isCustomSku ? customSkuCode.trim() : undefined,
+        is_custom_sku: isCustomSku,
+        saveSkuAlias: canSaveAlias && saveSkuAlias,
+        aliasMatchType: matchType,
+        channelScope: channelScope === 'channel' ? row.channel : null,
+        sellerSkuRaw: row.seller_sku_raw,
+        productNameRaw: row.product_name_raw,
       });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'ไม่สามารถบันทึกสินค้าได้');
+      setLocalError(err instanceof Error ? err.message : 'ไม่สามารถสร้างสินค้าและสีใหม่ได้');
     } finally {
       setIsSaving(false);
     }
   };
 
-  if (!existingProductMode && useAssignFallback) {
-    return (
-      <div className="space-y-2">
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => setUseAssignFallback(false)}
-            className="text-xs font-medium text-stone-600 underline hover:text-stone-900"
-          >
-            กลับไปเพิ่มสินค้าใหม่ / ตั้งต้นทุนด่วน
-          </button>
-        </div>
-        <AssignProductForm
-          row={row}
-          products={products}
-          onSubmit={onAssignExisting}
-        />
-      </div>
-    );
-  }
-
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      className="rounded-lg border border-stone-200 bg-stone-50/70 p-3.5"
+      className="rounded-xl border border-emerald-200/90 bg-emerald-50/35 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-stone-800">
-          <Tag className="h-4 w-4 text-amber-700" />
-          <span>
-            {existingProductMode
-              ? 'ตั้งต้นทุนสินค้า (Update Unit Cost)'
-              : 'เพิ่มสินค้าด่วนและตั้งต้นทุน (Quick-Add Product)'}
-          </span>
+        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-950">
+          <Sparkles className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+          <span>สร้างสินค้า/สีใหม่ (Quick-Add Stock SKU)</span>
         </div>
-
-        {!existingProductMode && products.length > 0 && (
+        {hasExistingSkus && (
           <button
             type="button"
-            onClick={() => setUseAssignFallback(true)}
-            className="text-xs font-medium text-stone-600 underline hover:text-stone-900"
+            onClick={onSwitchToAssign}
+            className="text-xs font-medium text-slate-600 underline hover:text-slate-900"
           >
-            หรือผูกกับสินค้าที่มีอยู่แล้ว
+            กลับไปเลือก Stock SKU ที่มีอยู่แล้ว
           </button>
         )}
       </div>
 
+      {/* Live SKU Preview Bar */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-slate-500">ตัวอย่างรหัส Stock SKU:</span>
+          {displaySkuPreview ? (
+            <SkuCodePill
+              skuCode={displaySkuPreview}
+              isCustom={isCustomSku}
+              copyable={false}
+            />
+          ) : (
+            <span className="font-mono text-xs text-slate-400">
+              กรอกรหัสสินค้าและเลือกสีเพื่อสร้าง SKU อัตโนมัติ
+            </span>
+          )}
+        </div>
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
+          <input
+            type="checkbox"
+            checked={isCustomSku}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setIsCustomSku(checked);
+              if (checked && !customSkuCode.trim() && autoSkuPreview) {
+                setCustomSkuCode(autoSkuPreview);
+              }
+            }}
+            className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-600"
+          />
+          <Pencil className="h-3 w-3 text-slate-500" aria-hidden="true" />
+          <span>กำหนด SKU เอง</span>
+        </label>
+      </div>
+
+      {isCustomSku && (
+        <div className="mt-2.5">
+          <label className="block text-[11px] font-medium text-slate-600">
+            รหัส SKU กำหนดเอง (Custom SKU Code) *
+          </label>
+          <input
+            type="text"
+            value={customSkuCode}
+            onChange={(e) => setCustomSkuCode(e.target.value)}
+            placeholder="เช่น 3941-ช้าง-ดำ หรือรหัสที่ต้องการ"
+            className="wb-input mt-1 py-2 font-mono text-xs"
+          />
+        </div>
+      )}
+
       <div className="mt-3 grid gap-3 sm:grid-cols-12">
         <div className="sm:col-span-3">
-          <label className="block text-[11px] font-medium text-stone-600">
-            รหัสสินค้า (Code)
+          <label className="block text-[11px] font-medium text-slate-600">
+            รหัสสินค้า (Code) *
           </label>
           <input
             type="text"
             value={productCode}
-            disabled={existingProductMode}
             onChange={(e) => setProductCode(e.target.value)}
             placeholder="เช่น 3941"
-            className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 font-mono text-xs text-stone-900 focus:border-stone-500 focus:outline-none disabled:bg-stone-100 disabled:text-stone-600"
+            className="wb-input mt-1 py-2 font-mono text-xs"
           />
         </div>
 
-        <div className="sm:col-span-4">
+        <div className="sm:col-span-3">
           <div className="flex items-center justify-between">
-            <label className="block text-[11px] font-medium text-stone-600">
+            <label className="block text-[11px] font-medium text-slate-600">
               ลายผ้า (Pattern)
             </label>
-            {!existingProductMode && (
-              <button
-                type="button"
-                onClick={() => setShowNewPatternInput((v) => !v)}
-                className="text-[11px] font-medium text-stone-700 hover:text-stone-950"
-              >
-                {showNewPatternInput ? 'ปิด' : '+ เพิ่มลาย'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowNewPatternInput((v) => !v)}
+              className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900"
+            >
+              {showNewPatternInput ? 'ปิด' : '+ เพิ่มลาย'}
+            </button>
           </div>
           <select
             value={pattern}
-            disabled={existingProductMode}
             onChange={(e) => setPattern(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs text-stone-900 focus:border-stone-500 focus:outline-none disabled:bg-stone-100 disabled:text-stone-600"
+            className="wb-input mt-1 py-2 text-xs"
           >
             {patternOptions.map((pat) => (
               <option key={pat} value={pat}>
@@ -542,21 +701,20 @@ function QuickAddCostForm({
               </option>
             ))}
           </select>
-
-          {showNewPatternInput && !existingProductMode && (
+          {showNewPatternInput && (
             <div className="mt-1.5 flex gap-1.5">
               <input
                 type="text"
                 value={newPatternName}
                 onChange={(e) => setNewPatternName(e.target.value)}
                 placeholder="ชื่อลายใหม่"
-                className="w-full rounded border border-stone-300 bg-white px-2 py-1 text-xs"
+                className="wb-input py-1 text-xs"
               />
               <button
                 type="button"
                 disabled={isAddingPattern || !newPatternName.trim()}
                 onClick={() => void handleCreatePattern()}
-                className="shrink-0 rounded bg-stone-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-stone-900 disabled:opacity-50"
+                className="wb-btn-primary shrink-0 px-2.5 py-1 text-xs"
               >
                 เพิ่ม
               </button>
@@ -564,8 +722,57 @@ function QuickAddCostForm({
           )}
         </div>
 
-        <div className="sm:col-span-5">
-          <label className="block text-[11px] font-medium text-stone-600">
+        <div className="sm:col-span-3">
+          <div className="flex items-center justify-between">
+            <label className="block text-[11px] font-medium text-slate-600">
+              สีมาตรฐาน (Color) *
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowNewColorInput((v) => !v)}
+              className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900"
+            >
+              {showNewColorInput ? 'ปิด' : '+ เพิ่มสี'}
+            </button>
+          </div>
+          <select
+            value={effectiveColor}
+            onChange={(e) => setColor(e.target.value)}
+            className="wb-input mt-1 py-2 text-xs"
+          >
+            {colorOptions.length === 0 ? (
+              <option value="">กรุณาเพิ่มสีใหม่</option>
+            ) : (
+              colorOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))
+            )}
+          </select>
+          {showNewColorInput && (
+            <div className="mt-1.5 flex gap-1.5">
+              <input
+                type="text"
+                value={newColorName}
+                onChange={(e) => setNewColorName(e.target.value)}
+                placeholder="ชื่อสีใหม่ เช่น ครีม"
+                className="wb-input py-1 text-xs"
+              />
+              <button
+                type="button"
+                disabled={isAddingColor || !newColorName.trim()}
+                onClick={() => void handleCreateColor()}
+                className="wb-btn-primary shrink-0 px-2.5 py-1 text-xs"
+              >
+                เพิ่ม
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="sm:col-span-3">
+          <label className="block text-[11px] font-medium text-slate-600">
             ชื่อสินค้า (ไม่บังคับ)
           </label>
           <input
@@ -573,12 +780,12 @@ function QuickAddCostForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="ชื่อเรียกสินค้า"
-            className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs text-stone-900 focus:border-stone-500 focus:outline-none"
+            className="wb-input mt-1 py-2 text-xs"
           />
         </div>
 
         <div className="sm:col-span-4">
-          <label className="block text-[11px] font-medium text-stone-600">
+          <label className="block text-[11px] font-medium text-slate-600">
             ต้นทุนต่อตัว (Unit Cost · บาท) *
           </label>
           <input
@@ -588,12 +795,12 @@ function QuickAddCostForm({
             value={unitCostStr}
             onChange={(e) => setUnitCostStr(e.target.value)}
             placeholder="เช่น 85.00"
-            className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs text-stone-900 tabular-nums focus:border-stone-500 focus:outline-none"
+            className="wb-input mt-1 py-2 text-xs tabular-nums"
           />
         </div>
 
         <div className="sm:col-span-4">
-          <label className="block text-[11px] font-medium text-stone-600">
+          <label className="block text-[11px] font-medium text-slate-600">
             ราคาขายอ้างอิง (Sale Price · บาท)
           </label>
           <input
@@ -603,7 +810,7 @@ function QuickAddCostForm({
             value={salePriceStr}
             onChange={(e) => setSalePriceStr(e.target.value)}
             placeholder="ไม่บังคับ"
-            className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs text-stone-900 tabular-nums focus:border-stone-500 focus:outline-none"
+            className="wb-input mt-1 py-2 text-xs tabular-nums"
           />
         </div>
 
@@ -611,106 +818,120 @@ function QuickAddCostForm({
           <button
             type="submit"
             disabled={isSaving}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-2xs transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-60"
+            className="wb-btn-accent w-full py-2 text-xs"
           >
             {isSaving ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="h-3.5 w-3.5" />
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>
-              {existingProductMode ? 'บันทึกต้นทุนสินค้า' : 'เพิ่มสินค้าและตั้งต้นทุน'}
-            </span>
+            <span>สร้าง SKU และจับคู่รายการนี้</span>
           </button>
         </div>
       </div>
 
+      {/* Optional Alias Save for Quick-Add */}
+      {canSaveAlias && (
+        <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={saveSkuAlias}
+                onChange={(e) => setSaveSkuAlias(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-600"
+              />
+              <span>จำกฎ SKU Alias จากรายการนี้ด้วย</span>
+            </label>
+            {saveSkuAlias && (
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                <select
+                  value={matchType}
+                  onChange={(e) => setMatchType(e.target.value as SkuAliasMatchType)}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800"
+                >
+                  {hasSellerSku && <option value="seller_sku">Seller SKU</option>}
+                  {hasProductName && <option value="product_name">ชื่อสินค้า</option>}
+                </select>
+                <select
+                  value={channelScope}
+                  onChange={(e) => setChannelScope(e.target.value as 'channel' | 'all')}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-800"
+                >
+                  <option value="channel">เฉพาะ {row.channel}</option>
+                  <option value="all">ทุกช่องทาง (*)</option>
+                </select>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {localError && (
-        <p className="mt-2 text-xs font-medium text-rose-700">{localError}</p>
+        <p className="mt-2.5 text-xs font-medium text-rose-700">{localError}</p>
       )}
     </form>
   );
 }
 
-interface MapColorFormProps {
+interface MissingCostFormProps {
   row: AttentionLineRow;
-  colors: string[];
-  productStockColors: string[];
-  onAddColor: (name: string) => Promise<string>;
   onSubmit: (payload: {
-    lineId: number;
     productId: number;
-    color: string;
-    variationRaw: string | null;
-    saveColorAlias: boolean;
+    unit_cost: number;
+    sale_price: number | null;
   }) => Promise<void>;
 }
 
-function MapColorForm({
-  row,
-  colors,
-  productStockColors,
-  onAddColor,
-  onSubmit,
-}: MapColorFormProps) {
-  const hasVariationText = normalizeMatchKey(row.variation_raw).length > 0;
-  const [selectedColor, setSelectedColor] = useState<string>(colors[0] ?? '');
-  const [saveColorAlias, setSaveColorAlias] = useState<boolean>(hasVariationText);
-
-  const [showNewColorInput, setShowNewColorInput] = useState(false);
-  const [newColorName, setNewColorName] = useState('');
-  const [isAddingColor, setIsAddingColor] = useState(false);
-
+function MissingCostForm({ row, onSubmit }: MissingCostFormProps) {
+  const [unitCostStr, setUnitCostStr] = useState(
+    row.unit_cost != null ? String(row.unit_cost) : '',
+  );
+  const [salePriceStr, setSalePriceStr] = useState(
+    row.sale_price != null ? String(row.sale_price) : '',
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-
-  const effectiveColor = useMemo(() => {
-    if (selectedColor && colors.includes(selectedColor)) {
-      return selectedColor;
-    }
-    return colors[0] ?? '';
-  }, [colors, selectedColor]);
-
-  const handleCreateColor = async () => {
-    const trimmed = newColorName.trim();
-    if (!trimmed) return;
-    setIsAddingColor(true);
-    setLocalError(null);
-    try {
-      const added = await onAddColor(trimmed);
-      setSelectedColor(added);
-      setNewColorName('');
-      setShowNewColorInput(false);
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'เพิ่มสีใหม่ไม่สำเร็จ');
-    } finally {
-      setIsAddingColor(false);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (row.product_id === null) {
-      setLocalError('ต้องผูกสินค้าให้รายการนี้ก่อนจับคู่สี');
+      setLocalError('ไม่พบรหัสสินค้าแม่ของรายการนี้');
       return;
     }
-    if (!effectiveColor) {
-      setLocalError('กรุณาเลือกสีหรือเพิ่มสีใหม่');
+
+    const parsedCost = Number(unitCostStr.trim());
+    if (
+      unitCostStr.trim() === '' ||
+      !Number.isFinite(parsedCost) ||
+      parsedCost < 0
+    ) {
+      setLocalError('กรุณาระบุต้นทุนต่อตัว (Unit Cost) เป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
       return;
+    }
+
+    let parsedSalePrice: number | null = null;
+    if (salePriceStr.trim() !== '') {
+      const val = Number(salePriceStr.trim());
+      if (!Number.isFinite(val) || val < 0) {
+        setLocalError('ราคาขายอ้างอิงต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+        return;
+      }
+      parsedSalePrice = val;
     }
 
     setLocalError(null);
     setIsSaving(true);
     try {
       await onSubmit({
-        lineId: row.id,
         productId: row.product_id,
-        color: effectiveColor,
-        variationRaw: row.variation_raw,
-        saveColorAlias: hasVariationText && saveColorAlias,
+        unit_cost: parsedCost,
+        sale_price: parsedSalePrice,
       });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'ไม่สามารถจับคู่สีได้');
+      setLocalError(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกต้นทุนสินค้าได้',
+      );
     } finally {
       setIsSaving(false);
     }
@@ -719,118 +940,65 @@ function MapColorForm({
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      className="rounded-lg border border-sky-200 bg-sky-50/50 p-3.5"
+      className="rounded-xl border border-rose-200/80 bg-rose-50/35 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-sky-950">
-          <Palette className="h-4 w-4 text-sky-700" />
-          <span>จับคู่สีเพื่อตัดสต็อก (Map Color)</span>
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-900">
+          <Tag className="h-4 w-4 text-rose-600" aria-hidden="true" />
+          <span>ตั้งต้นทุนสินค้า (Update Unit Cost)</span>
+          {row.sku_code && <SkuCodePill skuCode={row.sku_code} />}
         </div>
-        <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-medium text-sky-900">
-          ไม่บล็อกยอดต้นทุน COGS แต่รอจับคู่สีเพื่อตัดสต็อก
+        <span className="text-xs text-slate-600">
+          {row.product_code}
+          {row.pattern && row.pattern !== '(none)' ? ` (${row.pattern})` : ''}
+          {row.color ? ` · สี${row.color}` : ''}
+          {row.product_name ? ` — ${row.product_name}` : ''}
         </span>
       </div>
 
-      {productStockColors.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-600">
-          <span>สีที่มี Stock SKU แล้ว:</span>
-          {productStockColors.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => setSelectedColor(c)}
-              className={`rounded-full border px-2 py-0.5 transition ${
-                effectiveColor === c
-                  ? 'border-sky-600 bg-sky-600 text-white'
-                  : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
-              }`}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
-      )}
-
       <div className="mt-3 grid gap-3 sm:grid-cols-12">
-        <div className="sm:col-span-5">
-          <div className="flex items-center justify-between">
-            <label className="block text-[11px] font-medium text-stone-600">
-              สีมาตรฐาน (Canonical Color)
-            </label>
-            <button
-              type="button"
-              onClick={() => setShowNewColorInput((v) => !v)}
-              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-sky-800 hover:text-sky-950"
-            >
-              <Plus className="h-3 w-3" />
-              <span>เพิ่มสีใหม่</span>
-            </button>
-          </div>
-          <select
-            value={effectiveColor}
-            onChange={(e) => setSelectedColor(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs text-stone-900 focus:border-stone-500 focus:outline-none"
-          >
-            {colors.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-
-          {showNewColorInput && (
-            <div className="mt-1.5 flex gap-1.5">
-              <input
-                type="text"
-                value={newColorName}
-                onChange={(e) => setNewColorName(e.target.value)}
-                placeholder="ชื่อสีใหม่ เช่น ครีม"
-                className="w-full rounded border border-stone-300 bg-white px-2 py-1 text-xs"
-              />
-              <button
-                type="button"
-                disabled={isAddingColor || !newColorName.trim()}
-                onClick={() => void handleCreateColor()}
-                className="shrink-0 rounded bg-sky-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-800 disabled:opacity-50"
-              >
-                เพิ่ม
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="flex flex-col justify-center sm:col-span-4">
-          <label className="flex cursor-pointer items-start gap-2 rounded-md border border-stone-200 bg-white px-2.5 py-2 text-xs text-stone-800">
-            <input
-              type="checkbox"
-              checked={hasVariationText && saveColorAlias}
-              disabled={!hasVariationText}
-              onChange={(e) => setSaveColorAlias(e.target.checked)}
-              className="mt-0.5 h-3.5 w-3.5 rounded border-stone-300 text-sky-700 focus:ring-sky-600"
-            />
-            <div>
-              <span className="font-medium">จำกฎ Color Alias ถาวร</span>
-              <p className="text-[11px] text-stone-500">
-                {hasVariationText
-                  ? `จับคู่ "${normalizeMatchKey(row.variation_raw)}" → ${effectiveColor || '-'}`
-                  : 'ข้อความตัวเลือกว่าง จึงบันทึก Alias ไม่ได้'}
-              </p>
-            </div>
+        <div className="sm:col-span-4">
+          <label className="block text-[11px] font-medium text-slate-600">
+            ต้นทุนต่อตัว (Unit Cost · บาท) *
           </label>
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={unitCostStr}
+            onChange={(e) => setUnitCostStr(e.target.value)}
+            placeholder="เช่น 85.00"
+            className="wb-input mt-1 py-2 text-xs tabular-nums"
+          />
         </div>
 
-        <div className="flex items-end justify-end sm:col-span-3">
+        <div className="sm:col-span-4">
+          <label className="block text-[11px] font-medium text-slate-600">
+            ราคาขายอ้างอิง (Sale Price · บาท)
+          </label>
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={salePriceStr}
+            onChange={(e) => setSalePriceStr(e.target.value)}
+            placeholder="ไม่บังคับ"
+            className="wb-input mt-1 py-2 text-xs tabular-nums"
+          />
+        </div>
+
+        <div className="flex items-end justify-end sm:col-span-4">
           <button
             type="submit"
-            disabled={isSaving || !effectiveColor}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-700 px-3.5 py-2 text-xs font-medium text-white shadow-2xs transition hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={isSaving}
+            className="wb-btn-primary w-full py-2 text-xs"
           >
             {isSaving ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="h-3.5 w-3.5" />
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>จับคู่สี</span>
+            <span>บันทึกต้นทุนสินค้า</span>
           </button>
         </div>
       </div>
@@ -842,16 +1010,73 @@ function MapColorForm({
   );
 }
 
-export function AttentionPage({ onResolved }: AttentionPageProps) {
-  const [allLines, setAllLines] = useState<AttentionLineRow[]>([]);
-  const [products, setProducts] = useState<ProductRow[]>([]);
-  const [patterns, setPatterns] = useState<string[]>([]);
-  const [colors, setColors] = useState<string[]>([]);
-  const [stockSkus, setStockSkus] = useState<StockSkuRow[]>([]);
+interface UnmatchedSkuCardBodyProps {
+  row: AttentionLineRow;
+  stockSkus: StockSkuWithProduct[];
+  patterns: string[];
+  colors: string[];
+  onAddPattern: (name: string) => Promise<string>;
+  onAddColor: (name: string) => Promise<string>;
+  onAssign: AssignStockSkuFormProps['onSubmit'];
+  onQuickAdd: QuickAddSkuFormProps['onQuickAdd'];
+}
 
-  const [activeTab, setActiveTab] = useState<IssueFilterTab>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+function UnmatchedSkuCardBody({
+  row,
+  stockSkus,
+  patterns,
+  colors,
+  onAddPattern,
+  onAddColor,
+  onAssign,
+  onQuickAdd,
+}: UnmatchedSkuCardBodyProps) {
+  const [mode, setMode] = useState<'assign' | 'quick_add'>(
+    stockSkus.length > 0 ? 'assign' : 'quick_add',
+  );
+
+  if (mode === 'quick_add') {
+    return (
+      <QuickAddSkuForm
+        row={row}
+        patterns={patterns}
+        colors={colors}
+        hasExistingSkus={stockSkus.length > 0}
+        onSwitchToAssign={() => setMode('assign')}
+        onAddPattern={onAddPattern}
+        onAddColor={onAddColor}
+        onQuickAdd={onQuickAdd}
+      />
+    );
+  }
+
+  return (
+    <AssignStockSkuForm
+      row={row}
+      stockSkus={stockSkus}
+      onSwitchToQuickAdd={() => setMode('quick_add')}
+      onSubmit={onAssign}
+    />
+  );
+}
+
+export function AttentionPage({ onResolved }: AttentionPageProps) {
+  const [topTab, setTopTab] = useState<AttentionTopTab>('queue');
+  const [activeFilter, setActiveFilter] = useState<IssueFilterTab>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [aliasSearchQuery, setAliasSearchQuery] = useState('');
+
+  const [lines, setLines] = useState<AttentionLineRow[]>([]);
+  const [stockSkus, setStockSkus] = useState<StockSkuWithProduct[]>([]);
+  const [aliases, setAliases] = useState<SkuAliasRow[]>([]);
+  const [patterns, setPatterns] = useState<string[]>(['(none)']);
+  const [colors, setColors] = useState<string[]>([]);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [isReResolving, setIsReResolving] = useState(false);
+  const [confirmDeleteAliasId, setConfirmDeleteAliasId] = useState<number | null>(null);
+  const [deletingAliasId, setDeletingAliasId] = useState<number | null>(null);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -859,19 +1084,24 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const [linesRes, productsRes, patternsRes, colorsRes, skusRes] =
-        await Promise.all([
-          listNeedsAttentionLines(undefined),
-          listProducts(true),
-          listPatterns(),
-          listColors(),
-          listStockSkus(),
-        ]);
-      setAllLines(linesRes);
-      setProducts(productsRes);
-      setPatterns(patternsRes);
-      setColors(colorsRes);
-      setStockSkus(skusRes);
+      const [
+        attentionRows,
+        skuRows,
+        aliasRows,
+        patternRows,
+        colorRows,
+      ] = await Promise.all([
+        listNeedsAttentionLines(),
+        listStockSkusWithProduct(),
+        listSkuAliases(),
+        listPatterns(),
+        listColors(),
+      ]);
+      setLines(attentionRows);
+      setStockSkus(skuRows);
+      setAliases(aliasRows);
+      setPatterns(patternRows);
+      setColors(colorRows);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -887,277 +1117,231 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
     void loadAll();
   }, [loadAll]);
 
-  const counts = useMemo(() => {
-    let noCode = 0;
-    let missingProductOrCost = 0;
-    let unmatchedColor = 0;
-    for (const line of allLines) {
-      if (line.issues.includes('no_product_code')) noCode += 1;
-      if (line.issues.includes('missing_product_or_cost')) missingProductOrCost += 1;
-      if (line.issues.includes('unmatched_color')) unmatchedColor += 1;
+  const skuById = useMemo(
+    () => new Map(stockSkus.map((s) => [s.id, s])),
+    [stockSkus],
+  );
+
+  const issueCounts = useMemo(() => {
+    let unmatchedSku = 0;
+    let missingCost = 0;
+    for (const line of lines) {
+      if (line.issues.includes('unmatched_sku')) unmatchedSku += 1;
+      if (line.issues.includes('missing_cost')) missingCost += 1;
     }
     return {
-      all: allLines.length,
-      no_product_code: noCode,
-      missing_product_or_cost: missingProductOrCost,
-      unmatched_color: unmatchedColor,
+      all: lines.length,
+      unmatched_sku: unmatchedSku,
+      missing_cost: missingCost,
     };
-  }, [allLines]);
-
-  const stockColorsByProductId = useMemo(() => {
-    const map = new Map<number, string[]>();
-    for (const sku of stockSkus) {
-      const arr = map.get(sku.product_id) ?? [];
-      if (!arr.includes(sku.color)) {
-        arr.push(sku.color);
-      }
-      map.set(sku.product_id, arr);
-    }
-    return map;
-  }, [stockSkus]);
+  }, [lines]);
 
   const filteredLines = useMemo(() => {
     const q = normalizeMatchKey(searchQuery);
-    return allLines.filter((line) => {
-      if (activeTab !== 'all' && !line.issues.includes(activeTab)) {
+    return lines.filter((line) => {
+      if (activeFilter !== 'all' && !line.issues.includes(activeFilter)) {
         return false;
       }
       if (!q) return true;
       const hay = normalizeMatchKey(
-        `${line.channel} ${line.order_id} ${line.seller_sku_raw ?? ''} ${line.product_name_raw} ${line.variation_raw ?? ''} ${line.parsed_code ?? ''} ${line.parsed_pattern}`,
+        `${line.order_id} ${line.channel} ${line.seller_sku_raw ?? ''} ${line.product_name_raw ?? ''} ${line.variation_raw ?? ''} ${line.sku_code ?? ''} ${line.product_code ?? ''}`,
       );
       return hay.includes(q);
     });
-  }, [activeTab, allLines, searchQuery]);
+  }, [activeFilter, lines, searchQuery]);
 
-  const handleAddPattern = async (name: string): Promise<string> => {
-    const added = await addPattern(name);
-    setPatterns((prev) => (prev.includes(added) ? prev : [...prev, added]));
-    return added;
+  const filteredAliases = useMemo(() => {
+    const q = normalizeMatchKey(aliasSearchQuery);
+    if (!q) return aliases;
+    return aliases.filter((alias) => {
+      const sku = skuById.get(alias.stock_sku_id);
+      const hay = normalizeMatchKey(
+        `${alias.raw_value_norm} ${alias.channel ?? '*'} ${alias.match_type} ${sku?.sku_code ?? ''} ${sku?.product_code ?? ''} ${sku?.product_name ?? ''} ${sku?.color ?? ''}`,
+      );
+      return hay.includes(q);
+    });
+  }, [aliasSearchQuery, aliases, skuById]);
+
+  const handleManualReResolve = async () => {
+    setIsReResolving(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const result = await reResolveAllUnresolvedLines();
+      await loadAll();
+      onResolved?.();
+      if (result.skuUpdatedCount > 0 || result.costSyncedCount > 0) {
+        setStatusMsg(formatRematchSummary('จับคู่รายการที่รอตรวจสอบใหม่แล้ว', result));
+      } else {
+        setStatusMsg('ตรวจสอบแล้ว ไม่พบรายการที่สามารถจับคู่อัตโนมัติเพิ่มได้ในขณะนี้');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `ไม่สามารถจับคู่ใหม่ได้: ${err.message}`
+          : 'ไม่สามารถจับคู่ใหม่ได้',
+      );
+    } finally {
+      setIsReResolving(false);
+    }
   };
 
-  const handleAddColor = async (name: string): Promise<string> => {
-    const added = await addColor(name);
-    setColors((prev) => (prev.includes(added) ? prev : [...prev, added]));
-    return added;
-  };
-
-  const handleQuickAdd = async (payload: {
-    product_code: string;
-    pattern: string;
-    name: string;
-    unit_cost: number;
-    sale_price: number | null;
-  }) => {
-    const res = await quickAddProductAndResolve(payload);
-    const label = `${res.product.product_code} (${res.product.pattern})`;
-    const base = res.created
-      ? `เพิ่มสินค้า ${label} และตั้งต้นทุนเรียบร้อยแล้ว`
-      : `อัปเดตต้นทุนสินค้า ${label} เรียบร้อยแล้ว`;
-    setStatusMsg(formatRematchSummary(base, res.rematch));
-    await loadAll();
-    onResolved?.();
-  };
-
-  const handleAssignProduct = async (payload: {
+  const handleAssignStockSku = async (payload: {
     lineId: number;
-    productId: number;
+    stockSkuId: number;
     saveSkuAlias: boolean;
     aliasMatchType: SkuAliasMatchType;
     channelScope: string | null;
     sellerSkuRaw: string | null;
     productNameRaw: string | null;
   }) => {
-    const res = await assignLineToProduct(payload);
-    const aliasText = res.savedAlias ? ' พร้อมบันทึกกฎ SKU Alias ถาวร' : '';
-    setStatusMsg(formatRematchSummary(`ผูกสินค้าเรียบร้อยแล้ว${aliasText}`, res.rematch));
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const result = await assignLineToStockSku(payload);
     await loadAll();
     onResolved?.();
+
+    const base = result.savedAlias
+      ? 'ผูก Stock SKU และบันทึกกฎ SKU Alias ถาวรเรียบร้อยแล้ว'
+      : 'ผูก Stock SKU เรียบร้อยแล้ว';
+    setStatusMsg(formatRematchSummary(base, result.rematch));
   };
 
-  const handleResolveColor = async (payload: {
+  const handleQuickAddSku = async (payload: {
     lineId: number;
-    productId: number;
+    product_code: string;
+    pattern: string;
+    name: string;
     color: string;
-    variationRaw: string | null;
-    saveColorAlias: boolean;
+    unit_cost: number;
+    sale_price: number | null;
+    sku_code?: string;
+    is_custom_sku: boolean;
+    saveSkuAlias: boolean;
+    aliasMatchType: SkuAliasMatchType;
+    channelScope: string | null;
+    sellerSkuRaw: string | null;
+    productNameRaw: string | null;
   }) => {
-    const res = await resolveLineColor(payload);
-    const parts: string[] = [`จับคู่สี "${res.stockSku.color}" เรียบร้อยแล้ว`];
-    if (res.createdStockSku) {
-      parts.push('สร้าง Stock SKU ใหม่อัตโนมัติ');
-    }
-    if (res.savedAlias) {
-      parts.push('บันทึกกฎ Color Alias ถาวร');
-    }
-    setStatusMsg(formatRematchSummary(parts.join(' · '), res.rematch));
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const result = await quickAddProductSkuAndResolve(payload);
     await loadAll();
     onResolved?.();
+
+    const base = `สร้างและจับคู่ SKU ${result.stockSku.sku_code} เรียบร้อยแล้ว`;
+    setStatusMsg(formatRematchSummary(base, result.rematch));
+  };
+
+  const handleUpdateMissingCost = async (payload: {
+    productId: number;
+    unit_cost: number;
+    sale_price: number | null;
+  }) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const result = await updateProductCostAndResolve(payload);
+    await loadAll();
+    onResolved?.();
+
+    const base = `บันทึกต้นทุนสินค้า ${result.product.product_code} (฿${formatCurrency(payload.unit_cost)}) เรียบร้อยแล้ว`;
+    setStatusMsg(formatRematchSummary(base, result.rematch));
+  };
+
+  const handleAddPattern = async (name: string): Promise<string> => {
+    await addPattern(name);
+    const names = await listPatterns();
+    setPatterns(names);
+    return name.normalize('NFC').trim();
+  };
+
+  const handleAddColor = async (name: string): Promise<string> => {
+    await addColor(name);
+    const names = await listColors();
+    setColors(names);
+    return name.normalize('NFC').trim();
+  };
+
+  const handleDeleteAlias = async (alias: SkuAliasRow) => {
+    setDeletingAliasId(alias.id);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await deleteSkuAlias(alias.id);
+      setConfirmDeleteAliasId(null);
+      setStatusMsg(`ลบกฎ SKU Alias "${alias.raw_value_norm}" เรียบร้อยแล้ว`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? `ไม่สามารถลบกฎ Alias ได้: ${err.message}` : 'ไม่สามารถลบกฎ Alias ได้',
+      );
+    } finally {
+      setDeletingAliasId(null);
+    }
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
-            รายการรอตรวจสอบ (Needs Attention)
-          </h1>
-          <p className="mt-1 text-sm text-stone-600">
-            จัดการรายการขายที่ยังจับคู่สินค้า ตั้งต้นทุน หรือจับคู่สีไม่ได้ เพื่อให้ยอดต้นทุน COGS และสต็อกครบถ้วน
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={isLoading}
-          onClick={() => void loadAll()}
-          className="inline-flex items-center gap-2 rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-sm font-medium text-stone-700 shadow-2xs hover:bg-stone-50 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-          <span>รีเฟรช</span>
-        </button>
-      </div>
-
-      {/* Zero PII Notice */}
-      <div className="flex items-center gap-2.5 rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs text-stone-600">
-        <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
-        <span>
-          แสดงเฉพาะข้อมูลคำสั่งซื้อและรายละเอียดสินค้าเท่านั้น — ไม่จัดเก็บและไม่แสดงข้อมูลผู้ซื้อ
-        </span>
-      </div>
-
-      {/* Filter Tabs */}
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => setActiveTab('all')}
-          className={`rounded-xl border p-3.5 text-left transition ${
-            activeTab === 'all'
-              ? 'border-stone-900 bg-stone-900 text-white shadow-xs'
-              : 'border-stone-200 bg-white text-stone-800 hover:border-stone-300 hover:bg-stone-50'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium opacity-85">ทั้งหมด</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
-                activeTab === 'all'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-stone-100 text-stone-800'
-              }`}
-            >
-              {formatNumber(counts.all)}
-            </span>
-          </div>
-          <p className="mt-1 text-sm font-semibold">ทุกรายการค้างตรวจ</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('no_product_code')}
-          className={`rounded-xl border p-3.5 text-left transition ${
-            activeTab === 'no_product_code'
-              ? 'border-rose-700 bg-rose-700 text-white shadow-xs'
-              : 'border-stone-200 bg-white text-stone-800 hover:border-rose-200 hover:bg-rose-50/40'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium opacity-85">ไม่มีรหัสสินค้า</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
-                activeTab === 'no_product_code'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-rose-50 text-rose-800'
-              }`}
-            >
-              {formatNumber(counts.no_product_code)}
-            </span>
-          </div>
-          <p className="mt-1 text-sm font-semibold">SKU ว่าง / ไม่มีรหัสนำหน้า</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('missing_product_or_cost')}
-          className={`rounded-xl border p-3.5 text-left transition ${
-            activeTab === 'missing_product_or_cost'
-              ? 'border-amber-600 bg-amber-600 text-white shadow-xs'
-              : 'border-stone-200 bg-white text-stone-800 hover:border-amber-200 hover:bg-amber-50/40'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium opacity-85">
-              ยังไม่ผูกสินค้า / ยังไม่ตั้งต้นทุน
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
-                activeTab === 'missing_product_or_cost'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-amber-50 text-amber-800'
-              }`}
-            >
-              {formatNumber(counts.missing_product_or_cost)}
-            </span>
-          </div>
-          <p className="mt-1 text-sm font-semibold">รอเพิ่มสินค้าหรือใส่ต้นทุน</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('unmatched_color')}
-          className={`rounded-xl border p-3.5 text-left transition ${
-            activeTab === 'unmatched_color'
-              ? 'border-sky-700 bg-sky-700 text-white shadow-xs'
-              : 'border-stone-200 bg-white text-stone-800 hover:border-sky-200 hover:bg-sky-50/40'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium opacity-85">ยังไม่จับคู่สี</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
-                activeTab === 'unmatched_color'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-sky-50 text-sky-800'
-              }`}
-            >
-              {formatNumber(counts.unmatched_color)}
-            </span>
-          </div>
-          <p className="mt-1 text-[11px] leading-snug opacity-90">
-            ไม่บล็อกยอดต้นทุน COGS แต่รอจับคู่สีเพื่อตัดสต็อก
-          </p>
-        </button>
-      </div>
-
-      {/* Search Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative w-full max-w-md">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-stone-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ค้นหา Order ID, Seller SKU, ชื่อสินค้า หรือตัวเลือก..."
-            className="w-full rounded-lg border border-stone-300 bg-white py-2 pr-3 pl-9 text-sm text-stone-900 shadow-2xs focus:border-stone-500 focus:outline-none"
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Exception Queue & Mapping Rules"
+        title="รายการรอตรวจสอบ (Needs Attention)"
+        subtitle="จับคู่ Seller SKU ที่ไม่ตรงมาตรฐานเข้ากับ Stock SKU ตั้งต้นทุนสินค้า และจัดการกฎ SKU Alias ที่ระบบจำไว้"
+        badge={
+          <Badge variant={lines.length > 0 ? 'warning' : 'success'} dot>
+            {lines.length > 0
+              ? `รอตรวจสอบ ${formatNumber(lines.length)} รายการ`
+              : 'ไม่มีรายการค้าง'}
+          </Badge>
+        }
+        actions={
+          <button
+            type="button"
+            disabled={isReResolving || isLoading}
+            onClick={() => void handleManualReResolve()}
+            className="wb-btn-secondary"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${isReResolving ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>จับคู่ใหม่อัตโนมัติ</span>
+          </button>
+        }
+        tabs={
+          <SegmentedControl<AttentionTopTab>
+            ariaLabel="โหมดหน้าจัดการรายการรอตรวจสอบ"
+            value={topTab}
+            onChange={setTopTab}
+            options={[
+              {
+                value: 'queue',
+                label: 'รายการรอตรวจสอบ',
+                count: lines.length,
+              },
+              {
+                value: 'aliases',
+                label: 'กฎ SKU Alias ที่จำไว้',
+                count: aliases.length,
+              },
+            ]}
           />
-        </div>
-        <span className="text-xs text-stone-500 tabular-nums">
-          กำลังแสดง {formatNumber(filteredLines.length)} จาก {formatNumber(allLines.length)} รายการ
-        </span>
-      </div>
+        }
+      />
 
-      {/* Feedback Banners */}
+      {/* Error / Status Alerts */}
       {errorMsg && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
-          <div className="flex items-start gap-2">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="text-xs font-medium text-rose-700 hover:text-rose-950"
+            className="shrink-0 text-xs font-medium text-rose-700 hover:text-rose-950"
           >
             ปิด
           </button>
@@ -1165,203 +1349,361 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
       )}
 
       {statusMsg && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
-          <div className="flex items-start gap-2">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+        <div
+          role="status"
+          className="flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
             <span>{statusMsg}</span>
           </div>
           <button
             type="button"
             onClick={() => setStatusMsg(null)}
-            className="text-xs font-medium text-emerald-800 hover:text-emerald-950"
+            className="shrink-0 text-xs font-medium text-emerald-800 hover:text-emerald-950"
           >
             ปิด
           </button>
         </div>
       )}
 
-      {/* List */}
-      {isLoading ? (
-        <div className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white py-14 text-sm text-stone-500">
-          <Loader2 className="h-5 w-5 animate-spin" />
-          <span>กำลังโหลดรายการรอตรวจสอบ...</span>
-        </div>
-      ) : filteredLines.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-stone-300 bg-white py-14 text-center">
-          <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-600" />
-          <p className="mt-2.5 text-base font-semibold text-stone-900">
-            {allLines.length === 0
-              ? 'ไม่มีรายการรอตรวจสอบแล้ว'
-              : 'ไม่พบรายการในตัวกรองนี้'}
-          </p>
-          <p className="mt-1 text-sm text-stone-500">
-            {allLines.length === 0
-              ? 'ยอดขายทั้งหมดจับคู่สินค้า ต้นทุน และสีเรียบร้อยแล้ว'
-              : 'ลองเปลี่ยนแท็บปัญหาหรือล้างคำค้นหา'}
-          </p>
-        </div>
-      ) : (
+      {/* SUB-TAB 1: QUEUE */}
+      {topTab === 'queue' && (
         <div className="space-y-4">
-          {filteredLines.map((row) => {
-            const hasNoCode = row.issues.includes('no_product_code');
-            const hasMissingProductOrCost = row.issues.includes(
-              'missing_product_or_cost',
-            );
-            const hasUnmatchedColor = row.issues.includes('unmatched_color');
-            const productStockColors =
-              row.product_id !== null
-                ? (stockColorsByProductId.get(row.product_id) ?? [])
-                : [];
+          {/* Filter Tabs + Search */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SegmentedControl<IssueFilterTab>
+              ariaLabel="กรองประเภทปัญหา"
+              size="sm"
+              value={activeFilter}
+              onChange={setActiveFilter}
+              options={[
+                { value: 'all', label: 'ทั้งหมด', count: issueCounts.all },
+                {
+                  value: 'unmatched_sku',
+                  label: 'SKU ไม่ตรงมาตรฐาน',
+                  count: issueCounts.unmatched_sku,
+                },
+                {
+                  value: 'missing_cost',
+                  label: 'ยังไม่ตั้งต้นทุน',
+                  count: issueCounts.missing_cost,
+                },
+              ]}
+            />
 
-            return (
-              <article
-                key={row.id}
-                className="rounded-xl border border-stone-200 bg-white p-4 shadow-xs"
-              >
-                {/* Card Header */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span
-                      className={`rounded-md px-2 py-0.5 font-semibold ${
-                        row.channel === 'Shopee'
-                          ? 'bg-orange-100 text-orange-800'
-                          : 'bg-stone-900 text-white'
-                      }`}
-                    >
-                      {row.channel}
-                    </span>
-                    <span className="font-mono font-semibold text-stone-900">
-                      {row.order_id}
-                    </span>
-                    <span className="text-stone-400">·</span>
-                    <span className="text-stone-600 tabular-nums">
-                      {formatDateDisplay(row.order_date)}
-                    </span>
-                    <span className="text-stone-400">·</span>
-                    <span className="rounded bg-stone-100 px-2 py-0.5 text-stone-700">
-                      {row.order_status_raw || '-'}
-                    </span>
-                  </div>
+            <div className="relative w-full sm:w-72">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ค้นหา Order ID, Seller SKU, ชื่อสินค้า..."
+                className="wb-input py-2 pl-9 text-xs"
+              />
+            </div>
+          </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-md bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-900 tabular-nums">
-                      สุทธิ {formatNumber(row.net_quantity)} ชิ้น
-                      {row.returned_qty > 0
-                        ? ` (สั่ง ${formatNumber(row.quantity)} / คืน ${formatNumber(row.returned_qty)})`
-                        : ''}
-                    </span>
+          {/* Queue List */}
+          {isLoading ? (
+            <Card>
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span>กำลังโหลดรายการรอตรวจสอบ...</span>
+              </div>
+            </Card>
+          ) : filteredLines.length === 0 ? (
+            <EmptyState
+              icon={<CheckCircle2 className="h-5 w-5 text-emerald-600" />}
+              title={
+                lines.length === 0
+                  ? 'ไม่มีรายการรอตรวจสอบแล้ว'
+                  : 'ไม่พบรายการที่ตรงกับตัวกรอง'
+              }
+              description={
+                lines.length === 0
+                  ? 'คำสั่งซื้อทุกรายการจับคู่ Stock SKU และมีต้นทุนสินค้าครบถ้วนแล้ว'
+                  : 'ลองล้างคำค้นหาหรือเปลี่ยนแท็บตัวกรองด้านบน'
+              }
+            />
+          ) : (
+            <div className="space-y-4">
+              {filteredLines.map((row) => {
+                const isUnmatchedSku = row.issues.includes('unmatched_sku');
+                const isMissingCost = row.issues.includes('missing_cost');
 
-                    {hasNoCode && (
-                      <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-800">
-                        ไม่มีรหัสสินค้า
-                      </span>
-                    )}
-                    {hasMissingProductOrCost && (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-900">
-                        {row.product_id === null ? 'ยังไม่ผูกสินค้า' : 'ยังไม่ตั้งต้นทุน'}
-                      </span>
-                    )}
-                    {hasUnmatchedColor && (
-                      <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-medium text-sky-900">
-                        ยังไม่จับคู่สี (ไม่บล็อก COGS)
-                      </span>
-                    )}
-                  </div>
-                </div>
+                return (
+                  <Card key={row.id} padding="md">
+                    {/* Top Metadata Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isUnmatchedSku && (
+                          <Badge variant="warning" dot>
+                            SKU ไม่ตรงมาตรฐาน
+                          </Badge>
+                        )}
+                        {isMissingCost && (
+                          <Badge variant="danger" dot>
+                            ยังไม่ตั้งต้นทุน
+                          </Badge>
+                        )}
+                        <span
+                          className={`inline-flex rounded-md px-2 py-0.5 text-xs font-medium ${
+                            row.channel === 'Shopee'
+                              ? 'border border-orange-200/80 bg-orange-50 text-orange-800'
+                              : 'bg-slate-900 text-white'
+                          }`}
+                        >
+                          {row.channel}
+                        </span>
+                        <span className="font-mono text-xs font-medium text-slate-700">
+                          #{row.order_id}
+                        </span>
+                        <span className="text-xs text-slate-400">·</span>
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {formatDateDisplay(row.order_date)}
+                        </span>
+                      </div>
 
-                {/* Raw Line Fields (Zero PII) */}
-                <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                  <div>
-                    <span className="block text-[11px] font-medium text-stone-500">
-                      Seller SKU (ดิบ)
-                    </span>
-                    <span className="mt-0.5 block font-mono text-stone-900">
-                      {row.seller_sku_raw || <em className="text-stone-400">(ว่าง)</em>}
-                    </span>
-                  </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                        <Badge variant="neutral" size="md">
+                          จำนวนสุทธิ {formatNumber(row.net_quantity)} ชิ้น
+                          {row.returned_qty > 0
+                            ? ` (สั่ง ${formatNumber(row.quantity)} / คืน ${formatNumber(row.returned_qty)})`
+                            : ''}
+                        </Badge>
+                      </div>
+                    </div>
 
-                  <div>
-                    <span className="block text-[11px] font-medium text-stone-500">
-                      ชื่อสินค้า (จากแพลตฟอร์ม)
-                    </span>
-                    <span className="mt-0.5 block text-stone-900">
-                      {row.product_name_raw || '-'}
-                    </span>
-                  </div>
+                    {/* Raw Marketplace Fields */}
+                    <div className="mt-3 grid gap-3 rounded-lg border border-slate-200/80 bg-slate-50/60 p-3 text-xs sm:grid-cols-12">
+                      <div className="sm:col-span-3">
+                        <span className="block text-[11px] font-medium text-slate-500">
+                          Seller SKU (จากไฟล์)
+                        </span>
+                        <p className="mt-1 font-mono text-xs font-semibold text-slate-900 break-all">
+                          {row.seller_sku_raw?.trim() ? (
+                            row.seller_sku_raw
+                          ) : (
+                            <span className="font-sans font-normal text-slate-400">(ว่าง)</span>
+                          )}
+                        </p>
+                      </div>
 
-                  <div>
-                    <span className="block text-[11px] font-medium text-stone-500">
-                      ตัวเลือก (Variation)
-                    </span>
-                    <span className="mt-0.5 block text-stone-900">
-                      {row.variation_raw || <em className="text-stone-400">(ว่าง)</em>}
-                    </span>
-                  </div>
+                      <div className="sm:col-span-6">
+                        <span className="block text-[11px] font-medium text-slate-500">
+                          ชื่อสินค้า (Product Name)
+                        </span>
+                        <p className="mt-1 text-xs font-medium text-slate-800 leading-relaxed">
+                          {row.product_name_raw || '-'}
+                        </p>
+                      </div>
 
-                  <div>
-                    <span className="block text-[11px] font-medium text-stone-500">
-                      รหัส / ลายที่แยกได้
-                    </span>
-                    <span className="mt-0.5 block font-mono text-stone-900">
-                      {row.parsed_code ?? '(ไม่มี)'} · {row.parsed_pattern}
-                    </span>
-                  </div>
-                </div>
+                      <div className="sm:col-span-3">
+                        <span className="block text-[11px] font-medium text-slate-500">
+                          ตัวเลือก (Variation)
+                        </span>
+                        <p className="mt-1 text-xs text-slate-700">
+                          {row.variation_raw?.trim() || '-'}
+                        </p>
+                      </div>
+                    </div>
 
-                {row.product_id !== null && (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-md bg-stone-50 px-3 py-1.5 text-xs text-stone-700">
-                    <span className="font-medium text-stone-600">สินค้าที่ผูกอยู่:</span>
-                    <span className="font-mono font-semibold text-stone-900">
-                      {row.product_code} ({row.pattern})
-                    </span>
-                    {row.product_name && <span>— {row.product_name}</span>}
-                    <span className="text-stone-400">·</span>
-                    <span className="tabular-nums">
-                      {row.unit_cost != null
-                        ? `ต้นทุน ฿${formatCurrency(row.unit_cost)}`
-                        : 'ยังไม่ตั้งต้นทุน'}
-                    </span>
-                  </div>
-                )}
-
-                {/* Resolution Actions */}
-                <div className="mt-3.5 space-y-3">
-                  {hasNoCode && (
-                    <AssignProductForm
-                      key={`assign-${row.id}`}
-                      row={row}
-                      products={products}
-                      onSubmit={handleAssignProduct}
-                    />
-                  )}
-
-                  {hasMissingProductOrCost && (
-                    <QuickAddCostForm
-                      key={`quickadd-${row.id}-${row.product_id ?? 'none'}`}
-                      row={row}
-                      patterns={patterns}
-                      products={products}
-                      onAddPattern={handleAddPattern}
-                      onQuickAdd={handleQuickAdd}
-                      onAssignExisting={handleAssignProduct}
-                    />
-                  )}
-
-                  {hasUnmatchedColor && (
-                    <MapColorForm
-                      key={`color-${row.id}-${row.product_id ?? 'none'}`}
-                      row={row}
-                      colors={colors}
-                      productStockColors={productStockColors}
-                      onAddColor={handleAddColor}
-                      onSubmit={handleResolveColor}
-                    />
-                  )}
-                </div>
-              </article>
-            );
-          })}
+                    {/* Inline Resolution Form */}
+                    <div className="mt-3.5">
+                      {isUnmatchedSku ? (
+                        <UnmatchedSkuCardBody
+                          row={row}
+                          stockSkus={stockSkus}
+                          patterns={patterns}
+                          colors={colors}
+                          onAddPattern={handleAddPattern}
+                          onAddColor={handleAddColor}
+                          onAssign={handleAssignStockSku}
+                          onQuickAdd={handleQuickAddSku}
+                        />
+                      ) : isMissingCost ? (
+                        <MissingCostForm
+                          row={row}
+                          onSubmit={handleUpdateMissingCost}
+                        />
+                      ) : null}
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
         </div>
+      )}
+
+      {/* SUB-TAB 2: SAVED SKU ALIASES */}
+      {topTab === 'aliases' && (
+        <Card
+          title="กฎ SKU Alias ที่จำไว้ (Saved SKU Aliases)"
+          subtitle="กฎเหล่านี้จะถูกใช้จับคู่ Seller SKU หรือชื่อสินค้าแบบตรงตัวเข้ากับ Stock SKU อัตโนมัติทุกครั้งที่นำเข้าไฟล์"
+          headerBadge={
+            <Badge variant="neutral">
+              ทั้งหมด {formatNumber(aliases.length)} กฎ
+            </Badge>
+          }
+          actions={
+            <div className="relative w-64">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={aliasSearchQuery}
+                onChange={(e) => setAliasSearchQuery(e.target.value)}
+                placeholder="ค้นหากฎ / SKU เป้าหมาย..."
+                className="wb-input py-1.5 pl-8 text-xs"
+              />
+            </div>
+          }
+          padding="none"
+        >
+          {isLoading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>กำลังโหลดกฎ SKU Alias...</span>
+            </div>
+          ) : filteredAliases.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                icon={<BookmarkCheck className="h-5 w-5" />}
+                title={
+                  aliases.length === 0
+                    ? 'ยังไม่มีกฎ SKU Alias ที่บันทึกไว้'
+                    : 'ไม่พบกฎ SKU Alias ที่ตรงกับคำค้นหา'
+                }
+                description={
+                  aliases.length === 0
+                    ? 'เมื่อคุณจับคู่รายการที่ไม่ตรงมาตรฐานในแท็บ "รายการรอตรวจสอบ" และติ๊ก "จำกฎ SKU Alias ถาวร" กฎจะมาแสดงที่นี่'
+                    : 'ลองเปลี่ยนคำค้นหาใหม่'
+                }
+              />
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr>
+                    <th className="wb-th">Stock SKU เป้าหมาย</th>
+                    <th className="wb-th">ช่องทาง</th>
+                    <th className="wb-th">ประเภทการจับคู่</th>
+                    <th className="wb-th">ค่าที่จับคู่ (Normalized Raw Value)</th>
+                    <th className="wb-th text-right">จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAliases.map((alias) => {
+                    const targetSku = skuById.get(alias.stock_sku_id);
+                    const isConfirming = confirmDeleteAliasId === alias.id;
+                    const isDeleting = deletingAliasId === alias.id;
+
+                    return (
+                      <tr key={alias.id} className="transition-colors hover:bg-slate-50/80">
+                        <td className="wb-td">
+                          {targetSku ? (
+                            <div className="space-y-1">
+                              <SkuCodePill
+                                skuCode={targetSku.sku_code}
+                                isCustom={targetSku.is_custom_sku === 1}
+                              />
+                              <p className="text-xs text-slate-500">
+                                {targetSku.product_code}
+                                {targetSku.pattern !== '(none)'
+                                  ? ` · ${targetSku.pattern}`
+                                  : ''}{' '}
+                                · สี{targetSku.color}
+                                {targetSku.product_name ? ` — ${targetSku.product_name}` : ''}
+                              </p>
+                            </div>
+                          ) : (
+                            <span className="font-mono text-xs text-slate-400">
+                              SKU #{alias.stock_sku_id}
+                            </span>
+                          )}
+                        </td>
+                        <td className="wb-td">
+                          {alias.channel && alias.channel !== '*' ? (
+                            <span
+                              className={`inline-flex rounded-md px-2 py-0.5 text-xs font-medium ${
+                                alias.channel === 'Shopee'
+                                  ? 'border border-orange-200/80 bg-orange-50 text-orange-800'
+                                  : alias.channel === 'TikTok'
+                                    ? 'bg-slate-900 text-white'
+                                    : 'bg-slate-100 text-slate-800'
+                              }`}
+                            >
+                              {alias.channel}
+                            </span>
+                          ) : (
+                            <Badge variant="info">ทุกช่องทาง (*)</Badge>
+                          )}
+                        </td>
+                        <td className="wb-td">
+                          <Badge variant="neutral">
+                            {alias.match_type === 'seller_sku'
+                              ? 'Seller SKU'
+                              : 'ชื่อสินค้า'}
+                          </Badge>
+                        </td>
+                        <td className="wb-td max-w-[320px]">
+                          <code className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-800 break-all">
+                            {alias.raw_value_norm}
+                          </code>
+                        </td>
+                        <td className="wb-td text-right">
+                          {isConfirming ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="text-xs font-medium text-rose-700">
+                                ยืนยันลบ?
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => void handleDeleteAlias(alias)}
+                                className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                              >
+                                {isDeleting && (
+                                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                )}
+                                <span>ยืนยัน</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => setConfirmDeleteAliasId(null)}
+                                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                ยกเลิก
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAliasId(alias.id)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>ลบกฎ</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
       )}
     </div>
   );

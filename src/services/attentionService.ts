@@ -1,15 +1,12 @@
 import {
   normalizeMatchKey,
   normalizePattern,
-  resolveColor,
   resolveSaleLines,
   type MarketplaceChannel,
   type RawSaleLine,
-  type StockSkuEntry,
 } from '../core';
 import {
-  assignSaleLineColor,
-  assignSaleLineProduct,
+  assignSaleLineStockSku,
   createProduct,
   createStockSku,
   dbClient,
@@ -18,9 +15,7 @@ import {
   listUnresolvedSaleLinesForReMatch,
   syncUnitCostSnapshotsForProduct,
   updateProduct,
-  upsertColorAlias,
   upsertSkuAlias,
-  type ColorAliasRow,
   type DbClient,
   type ProductRow,
   type SaleLineRow,
@@ -33,29 +28,13 @@ import { buildResolutionContext } from './importService';
 
 export interface ReResolveResult {
   scannedCount: number;
-  productUpdatedCount: number;
-  colorUpdatedCount: number;
+  skuUpdatedCount: number;
   costSyncedCount: number;
 }
 
-export interface QuickAddProductInput {
-  product_code: string;
-  pattern?: string;
-  name?: string;
-  unit_cost: number | null;
-  sale_price?: number | null;
-}
-
-export interface QuickAddProductResult {
-  product: ProductRow;
-  created: boolean;
-  costSyncedCount: number;
-  rematch: ReResolveResult;
-}
-
-export interface AssignLineToProductInput {
+export interface AssignLineToStockSkuInput {
   lineId: number;
-  productId: number;
+  stockSkuId: number;
   saveSkuAlias?: boolean;
   aliasMatchType?: SkuAliasMatchType;
   channelScope?: string | null;
@@ -63,25 +42,49 @@ export interface AssignLineToProductInput {
   productNameRaw?: string | null;
 }
 
-export interface AssignLineToProductResult {
+export interface AssignLineToStockSkuResult {
   savedAlias: SkuAliasRow | null;
   rematch: ReResolveResult;
 }
 
-export interface ResolveLineColorInput {
-  lineId: number;
-  productId: number;
+export interface QuickAddProductSkuInput {
+  product_code: string;
+  pattern?: string;
+  name?: string;
   color: string;
-  variationRaw?: string | null;
-  saveColorAlias?: boolean;
-  lowStockThreshold?: number;
+  unit_cost: number | null;
+  sale_price?: number | null;
+  sku_code?: string;
+  is_custom_sku?: boolean;
+  low_stock_threshold?: number;
+  lineId?: number;
+  saveSkuAlias?: boolean;
+  aliasMatchType?: SkuAliasMatchType;
+  channelScope?: string | null;
+  sellerSkuRaw?: string | null;
+  productNameRaw?: string | null;
 }
 
-export interface ResolveLineColorResult {
+export interface QuickAddProductSkuResult {
+  product: ProductRow;
   stockSku: StockSkuRow;
+  createdProduct: boolean;
   createdStockSku: boolean;
-  savedAlias: ColorAliasRow | null;
-  rematch: ReResolveResult | null;
+  savedAlias: SkuAliasRow | null;
+  costSyncedCount: number;
+  rematch: ReResolveResult;
+}
+
+export interface UpdateProductCostInput {
+  productId: number;
+  unit_cost: number;
+  sale_price?: number | null;
+}
+
+export interface UpdateProductCostResult {
+  product: ProductRow;
+  costSyncedCount: number;
+  rematch: ReResolveResult;
 }
 
 function toRawSaleLine(row: SaleLineRow): RawSaleLine {
@@ -100,13 +103,47 @@ function toRawSaleLine(row: SaleLineRow): RawSaleLine {
   };
 }
 
-function makeStockSkuKey(productId: number, color: string): string {
-  return `${productId}|${normalizeMatchKey(color)}`;
+async function maybeSaveSkuAlias(
+  stockSkuId: number,
+  options: {
+    saveSkuAlias?: boolean;
+    aliasMatchType?: SkuAliasMatchType;
+    channelScope?: string | null;
+    sellerSkuRaw?: string | null;
+    productNameRaw?: string | null;
+  },
+  db: DbClient,
+): Promise<SkuAliasRow | null> {
+  if (!options.saveSkuAlias) {
+    return null;
+  }
+
+  const hasSellerSku = normalizeMatchKey(options.sellerSkuRaw).length > 0;
+  const matchType: SkuAliasMatchType =
+    options.aliasMatchType ?? (hasSellerSku ? 'seller_sku' : 'product_name');
+  const rawValue =
+    matchType === 'seller_sku' ? options.sellerSkuRaw : options.productNameRaw;
+  const rawValueNorm = normalizeMatchKey(rawValue);
+
+  if (rawValueNorm.length === 0) {
+    return null;
+  }
+
+  return upsertSkuAlias(
+    {
+      channel: options.channelScope ?? null,
+      match_type: matchType,
+      raw_value_norm: rawValueNorm,
+      stock_sku_id: stockSkuId,
+    },
+    db,
+  );
 }
 
 /**
- * Re-runs pure matching rules across all unresolved `sale_lines` (`product_id IS NULL OR stock_sku_id IS NULL`)
- * and applies newly matched products, cost snapshots, and Stock SKUs without overwriting manual overrides.
+ * Re-runs pure 2-layer strict matching across all unresolved `sale_lines`
+ * (`stock_sku_id IS NULL OR unit_cost_snapshot IS NULL`) and applies newly matched
+ * Stock SKUs and missing cost snapshots without overwriting `manual_override = 1`.
  */
 export async function reResolveAllUnresolvedLines(
   db: DbClient = dbClient,
@@ -119,8 +156,7 @@ export async function reResolveAllUnresolvedLines(
   if (unresolvedLines.length === 0) {
     return {
       scannedCount: 0,
-      productUpdatedCount: 0,
-      colorUpdatedCount: 0,
+      skuUpdatedCount: 0,
       costSyncedCount: 0,
     };
   }
@@ -129,17 +165,7 @@ export async function reResolveAllUnresolvedLines(
   const { resolved } = resolveSaleLines(rawLines, ctx);
 
   const productById = new Map(ctx.products.map((p) => [p.id, p]));
-  const stockSkuMap = new Map<string, StockSkuEntry>();
-  for (const sku of ctx.stockSkus) {
-    const key = makeStockSkuKey(sku.product_id, sku.color);
-    const existing = stockSkuMap.get(key);
-    if (!existing || (existing.status !== 'active' && sku.status === 'active')) {
-      stockSkuMap.set(key, sku);
-    }
-  }
-
-  let productUpdatedCount = 0;
-  let colorUpdatedCount = 0;
+  let skuUpdatedCount = 0;
   let costSyncedCount = 0;
   const productsNeedingCostSync = new Set<number>();
 
@@ -147,49 +173,19 @@ export async function reResolveAllUnresolvedLines(
     const line = unresolvedLines[i];
     const matched = resolved[i];
 
-    let effectiveProductId = line.product_id;
-
     if (
-      line.manual_product_override === 0 &&
-      line.product_id === null &&
-      matched.product_id !== null
+      line.manual_override === 0 &&
+      line.stock_sku_id === null &&
+      matched.stock_sku_id !== null
     ) {
-      await assignSaleLineProduct(line.id, matched.product_id, false, db);
-      productUpdatedCount += 1;
-      effectiveProductId = matched.product_id;
+      await assignSaleLineStockSku(line.id, matched.stock_sku_id, false, db);
+      skuUpdatedCount += 1;
     } else if (
       line.product_id !== null &&
       line.unit_cost_snapshot === null &&
       productById.get(line.product_id)?.unit_cost != null
     ) {
       productsNeedingCostSync.add(line.product_id);
-    }
-
-    if (
-      line.stock_sku_id === null &&
-      line.manual_color_override === 0 &&
-      effectiveProductId !== null
-    ) {
-      let targetStockSkuId: number | null = null;
-      if (effectiveProductId === matched.product_id) {
-        targetStockSkuId = matched.stock_sku_id;
-      } else {
-        const matchedColor = resolveColor(
-          line.variation_raw,
-          ctx.colors,
-          ctx.colorAliases,
-        );
-        if (matchedColor !== null) {
-          targetStockSkuId =
-            stockSkuMap.get(makeStockSkuKey(effectiveProductId, matchedColor))?.id ??
-            null;
-        }
-      }
-
-      if (targetStockSkuId !== null) {
-        await assignSaleLineColor(line.id, targetStockSkuId, false, db);
-        colorUpdatedCount += 1;
-      }
     }
   }
 
@@ -199,30 +195,61 @@ export async function reResolveAllUnresolvedLines(
 
   return {
     scannedCount: unresolvedLines.length,
-    productUpdatedCount,
-    colorUpdatedCount,
+    skuUpdatedCount,
     costSyncedCount,
   };
 }
 
 /**
- * Quick-Adds a Product `(product_code, pattern)` (or updates `unit_cost` on an existing one),
- * syncs `unit_cost_snapshot`, and re-resolves all unresolved `sale_lines`.
+ * Atomically assigns a `sale_line` to a `Stock SKU` (`manual_override = 1`),
+ * optionally saves a teachable `SKU Alias` pointing to `stock_sku_id`, and
+ * re-resolves remaining unresolved lines.
  */
-export async function quickAddProductAndResolve(
-  input: QuickAddProductInput,
+export async function assignLineToStockSku(
+  input: AssignLineToStockSkuInput,
   db: DbClient = dbClient,
-): Promise<QuickAddProductResult> {
+): Promise<AssignLineToStockSkuResult> {
+  await assignSaleLineStockSku(input.lineId, input.stockSkuId, true, db);
+
+  const savedAlias = await maybeSaveSkuAlias(
+    input.stockSkuId,
+    {
+      saveSkuAlias: input.saveSkuAlias,
+      aliasMatchType: input.aliasMatchType,
+      channelScope: input.channelScope,
+      sellerSkuRaw: input.sellerSkuRaw,
+      productNameRaw: input.productNameRaw,
+    },
+    db,
+  );
+
+  const rematch = await reResolveAllUnresolvedLines(db);
+  return { savedAlias, rematch };
+}
+
+/**
+ * Creates or updates a Product `(product_code, pattern)` and its Stock SKU `(color)`
+ * in one step, optionally assigns the triggering line and/or saves a `SKU Alias`,
+ * syncs missing cost snapshots, and re-resolves all unresolved lines.
+ */
+export async function quickAddProductSkuAndResolve(
+  input: QuickAddProductSkuInput,
+  db: DbClient = dbClient,
+): Promise<QuickAddProductSkuResult> {
   const productCode = String(input.product_code ?? '').normalize('NFC').trim();
   if (!productCode) {
     throw new Error('product_code must not be empty');
   }
+  const color = String(input.color ?? '').normalize('NFC').trim();
+  if (!color) {
+    throw new Error('color must not be empty');
+  }
   const pattern = normalizePattern(input.pattern);
 
-  const existing = await getProductByCodePattern(productCode, pattern, db);
+  const existingProduct = await getProductByCodePattern(productCode, pattern, db);
   let product: ProductRow;
 
-  if (existing) {
+  if (existingProduct) {
     const patch: UpdateProductInput = {
       unit_cost: input.unit_cost,
     };
@@ -232,7 +259,7 @@ export async function quickAddProductAndResolve(
     if (input.sale_price !== undefined) {
       patch.sale_price = input.sale_price;
     }
-    product = await updateProduct(existing.id, patch, db);
+    product = await updateProduct(existingProduct.id, patch, db);
   } else {
     product = await createProduct(
       {
@@ -246,105 +273,73 @@ export async function quickAddProductAndResolve(
     );
   }
 
+  const existingSku = await getStockSkuByProductAndColor(product.id, color, db);
+  const stockSku =
+    existingSku ??
+    (await createStockSku(
+      {
+        product_id: product.id,
+        color,
+        sku_code: input.sku_code,
+        is_custom_sku: input.is_custom_sku,
+        low_stock_threshold: input.low_stock_threshold ?? 5,
+      },
+      db,
+    ));
+
+  if (input.lineId !== undefined) {
+    await assignSaleLineStockSku(input.lineId, stockSku.id, true, db);
+  }
+
+  const savedAlias = await maybeSaveSkuAlias(
+    stockSku.id,
+    {
+      saveSkuAlias: input.saveSkuAlias,
+      aliasMatchType: input.aliasMatchType,
+      channelScope: input.channelScope,
+      sellerSkuRaw: input.sellerSkuRaw,
+      productNameRaw: input.productNameRaw,
+    },
+    db,
+  );
+
   const costSyncedCount = await syncUnitCostSnapshotsForProduct(product.id, db);
   const rematch = await reResolveAllUnresolvedLines(db);
 
   return {
     product,
-    created: !existing,
+    stockSku,
+    createdProduct: existingProduct === null,
+    createdStockSku: existingSku === null,
+    savedAlias,
     costSyncedCount,
     rematch,
   };
 }
 
 /**
- * Manually assigns a `sale_line` to a `Product` (`manual_product_override = 1`),
- * optionally saves a teachable `SKU Alias`, and re-resolves remaining unresolved lines.
+ * Updates `unit_cost` (and optional `sale_price`) on an existing Product,
+ * backfills NULL `unit_cost_snapshot` values on existing matched `sale_lines`,
+ * and re-resolves remaining unresolved lines.
  */
-export async function assignLineToProduct(
-  input: AssignLineToProductInput,
+export async function updateProductCostAndResolve(
+  input: UpdateProductCostInput,
   db: DbClient = dbClient,
-): Promise<AssignLineToProductResult> {
-  await assignSaleLineProduct(input.lineId, input.productId, true, db);
-
-  let savedAlias: SkuAliasRow | null = null;
-  if (input.saveSkuAlias) {
-    const hasSellerSku = normalizeMatchKey(input.sellerSkuRaw).length > 0;
-    const matchType: SkuAliasMatchType =
-      input.aliasMatchType ?? (hasSellerSku ? 'seller_sku' : 'product_name');
-    const rawValue =
-      matchType === 'seller_sku' ? input.sellerSkuRaw : input.productNameRaw;
-    const rawValueNorm = normalizeMatchKey(rawValue);
-
-    if (rawValueNorm.length > 0) {
-      savedAlias = await upsertSkuAlias(
-        {
-          channel: input.channelScope ?? null,
-          match_type: matchType,
-          raw_value_norm: rawValueNorm,
-          product_id: input.productId,
-        },
-        db,
-      );
-    }
+): Promise<UpdateProductCostResult> {
+  const patch: UpdateProductInput = {
+    unit_cost: input.unit_cost,
+  };
+  if (input.sale_price !== undefined) {
+    patch.sale_price = input.sale_price;
   }
 
+  const product = await updateProduct(input.productId, patch, db);
+  const costSyncedCount = await syncUnitCostSnapshotsForProduct(product.id, db);
   const rematch = await reResolveAllUnresolvedLines(db);
-  return { savedAlias, rematch };
-}
-
-/**
- * Ensures `(productId, color)` exists in `stock_skus`, assigns the `sale_line`
- * (`manual_color_override = 1`), and optionally saves a teachable `Color Alias`
- * before re-resolving other unresolved lines.
- */
-export async function resolveLineColor(
-  input: ResolveLineColorInput,
-  db: DbClient = dbClient,
-): Promise<ResolveLineColorResult> {
-  const colorName = String(input.color ?? '').normalize('NFC').trim();
-  if (!colorName) {
-    throw new Error('color must not be empty');
-  }
-
-  const existingSku = await getStockSkuByProductAndColor(
-    input.productId,
-    colorName,
-    db,
-  );
-  const createdStockSku = existingSku === null;
-  const stockSku =
-    existingSku ??
-    (await createStockSku(
-      {
-        product_id: input.productId,
-        color: colorName,
-        low_stock_threshold: input.lowStockThreshold ?? 5,
-      },
-      db,
-    ));
-
-  await assignSaleLineColor(input.lineId, stockSku.id, true, db);
-
-  let savedAlias: ColorAliasRow | null = null;
-  let rematch: ReResolveResult | null = null;
-  const variationNorm = normalizeMatchKey(input.variationRaw);
-
-  if (input.saveColorAlias && variationNorm.length > 0) {
-    savedAlias = await upsertColorAlias(
-      {
-        raw_variation_norm: variationNorm,
-        color: colorName,
-      },
-      db,
-    );
-    rematch = await reResolveAllUnresolvedLines(db);
-  }
 
   return {
-    stockSku,
-    createdStockSku,
-    savedAlias,
+    product,
+    costSyncedCount,
     rematch,
   };
 }

@@ -8,6 +8,7 @@ export interface SkuThumbnailProps {
   alt: string;
   size?: 'sm' | 'md' | 'lg';
   cacheKey?: string | number;
+  className?: string;
 }
 
 const SIZE_CLASSES: Record<NonNullable<SkuThumbnailProps['size']>, string> = {
@@ -25,6 +26,7 @@ export function SkuThumbnail({
   alt,
   size = 'md',
   cacheKey,
+  className = '',
 }: SkuThumbnailProps) {
   const [failed, setFailed] = useState(false);
   const resolved = resolveImageUrl(imageRelPath, appDataDir);
@@ -36,10 +38,10 @@ export function SkuThumbnail({
   if (!src || failed) {
     return (
       <div
-        className={`flex shrink-0 items-center justify-center rounded-lg border border-stone-200 bg-stone-100 text-slate-400 ${SIZE_CLASSES[size]}`}
+        className={`flex shrink-0 items-center justify-center rounded-lg border border-slate-200/90 bg-slate-100/90 text-slate-400 ${SIZE_CLASSES[size]} ${className}`}
         title={imageRelPath ? 'ไม่สามารถโหลดรูปภาพได้' : 'ยังไม่มีรูปภาพ'}
       >
-        <ImageIcon className="h-4 w-4" />
+        <ImageIcon className="h-4 w-4" aria-hidden="true" />
       </div>
     );
   }
@@ -49,7 +51,7 @@ export function SkuThumbnail({
       src={src}
       alt={alt}
       onError={() => setFailed(true)}
-      className={`shrink-0 rounded-lg border border-stone-200 bg-white object-cover ${SIZE_CLASSES[size]}`}
+      className={`shrink-0 rounded-lg border border-slate-200/90 bg-white object-cover ${SIZE_CLASSES[size]} ${className}`}
     />
   );
 }

@@ -29,8 +29,8 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const confirmClasses =
     variant === 'danger'
-      ? 'bg-rose-600 text-white hover:bg-rose-700 focus-visible:ring-rose-500'
-      : 'bg-slate-900 text-white hover:bg-slate-800 focus-visible:ring-slate-500';
+      ? 'bg-rose-600 text-white hover:bg-rose-700'
+      : 'bg-slate-900 text-white hover:bg-slate-800';
 
   return (
     <Modal
@@ -45,7 +45,7 @@ export function ConfirmDialog({
             type="button"
             onClick={onCancel}
             disabled={loading}
-            className="rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-stone-100 disabled:opacity-50"
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50"
           >
             {cancelLabel}
           </button>
@@ -53,7 +53,7 @@ export function ConfirmDialog({
             type="button"
             onClick={onConfirm}
             disabled={loading}
-            className={`rounded-lg px-3.5 py-2 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 ${confirmClasses}`}
+            className={`rounded-lg px-3.5 py-2 text-sm font-medium transition-colors disabled:opacity-50 ${confirmClasses}`}
           >
             {loading ? 'กำลังดำเนินการ...' : confirmLabel}
           </button>

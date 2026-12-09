@@ -26,6 +26,9 @@ pub const MIGRATION_001_SQL: &str = include_str!("../migrations/001_init.sql");
 /// Current backup archive schema version.
 pub const BACKUP_SCHEMA_VERSION: u32 = 1;
 
+/// Current SQLite `PRAGMA user_version` schema version.
+pub const DB_SCHEMA_VERSION: i64 = 1;
+
 const DB_FILENAME: &str = "p2p-manager.db";
 const IMAGES_DIRNAME: &str = "images";
 const MANIFEST_FILENAME: &str = "manifest.json";
@@ -101,9 +104,6 @@ pub struct ImportSaleLineInput {
     pub seller_sku_raw: Option<String>,
     pub product_name_raw: String,
     pub variation_raw: Option<String>,
-    pub parsed_code: Option<String>,
-    #[serde(default = "default_pattern")]
-    pub parsed_pattern: String,
     pub quantity: i64,
     #[serde(default)]
     pub returned_qty: i64,
@@ -112,9 +112,7 @@ pub struct ImportSaleLineInput {
     pub stock_sku_id: Option<i64>,
     pub unit_cost_snapshot: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_flag")]
-    pub manual_product_override: i64,
-    #[serde(default, deserialize_with = "deserialize_flag")]
-    pub manual_color_override: i64,
+    pub manual_override: i64,
     pub net_revenue: Option<f64>,
     pub platform_fees: Option<f64>,
     #[serde(default = "default_currency")]
@@ -158,10 +156,6 @@ fn default_source_type() -> String {
 
 fn default_flag_one() -> i64 {
     1
-}
-
-fn default_pattern() -> String {
-    "(none)".to_string()
 }
 
 fn default_currency() -> String {
@@ -358,8 +352,8 @@ pub async fn execute_stmt(
 
 /// Atomically inserts an `import_batches` row and upserts all `sale_lines` inside one SQLite transaction.
 ///
-/// Preserves manual Needs-Attention overrides (`manual_product_override = 1` keeps
-/// `product_id` and `unit_cost_snapshot`; `manual_color_override = 1` keeps `stock_sku_id`).
+/// Preserves manual Needs-Attention overrides (`manual_override = 1` keeps
+/// `product_id`, `stock_sku_id`, and `unit_cost_snapshot`).
 pub async fn import_batch_tx(
     pool: &SqlitePool,
     input: &ImportBatchInput,
@@ -419,23 +413,20 @@ pub async fn import_batch_tx(
                 seller_sku_raw,
                 product_name_raw,
                 variation_raw,
-                parsed_code,
-                parsed_pattern,
                 quantity,
                 returned_qty,
                 net_quantity,
                 product_id,
                 stock_sku_id,
                 unit_cost_snapshot,
-                manual_product_override,
-                manual_color_override,
+                manual_override,
                 net_revenue,
                 platform_fees,
                 currency
             )
             VALUES (
-                ?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                ?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
             )
             ON CONFLICT(channel, order_id, line_key) DO UPDATE SET
                 last_batch_id = excluded.last_batch_id,
@@ -446,25 +437,22 @@ pub async fn import_batch_tx(
                 seller_sku_raw = excluded.seller_sku_raw,
                 product_name_raw = excluded.product_name_raw,
                 variation_raw = excluded.variation_raw,
-                parsed_code = excluded.parsed_code,
-                parsed_pattern = excluded.parsed_pattern,
                 quantity = excluded.quantity,
                 returned_qty = excluded.returned_qty,
                 net_quantity = excluded.net_quantity,
                 product_id = CASE
-                    WHEN sale_lines.manual_product_override = 1 THEN sale_lines.product_id
+                    WHEN sale_lines.manual_override = 1 THEN sale_lines.product_id
                     ELSE excluded.product_id
                 END,
-                unit_cost_snapshot = CASE
-                    WHEN sale_lines.manual_product_override = 1 THEN sale_lines.unit_cost_snapshot
-                    ELSE excluded.unit_cost_snapshot
-                END,
                 stock_sku_id = CASE
-                    WHEN sale_lines.manual_color_override = 1 THEN sale_lines.stock_sku_id
+                    WHEN sale_lines.manual_override = 1 THEN sale_lines.stock_sku_id
                     ELSE excluded.stock_sku_id
                 END,
-                manual_product_override = sale_lines.manual_product_override,
-                manual_color_override = sale_lines.manual_color_override,
+                unit_cost_snapshot = CASE
+                    WHEN sale_lines.manual_override = 1 THEN sale_lines.unit_cost_snapshot
+                    ELSE excluded.unit_cost_snapshot
+                END,
+                manual_override = sale_lines.manual_override,
                 net_revenue = COALESCE(excluded.net_revenue, sale_lines.net_revenue),
                 platform_fees = COALESCE(excluded.platform_fees, sale_lines.platform_fees),
                 currency = excluded.currency,
@@ -483,16 +471,13 @@ pub async fn import_batch_tx(
         .bind(&line.seller_sku_raw)
         .bind(&line.product_name_raw)
         .bind(&line.variation_raw)
-        .bind(&line.parsed_code)
-        .bind(&line.parsed_pattern)
         .bind(line.quantity)
         .bind(line.returned_qty)
         .bind(line.net_quantity)
         .bind(line.product_id)
         .bind(line.stock_sku_id)
         .bind(line.unit_cost_snapshot)
-        .bind(line.manual_product_override)
-        .bind(line.manual_color_override)
+        .bind(line.manual_override)
         .bind(line.net_revenue)
         .bind(line.platform_fees)
         .bind(&line.currency)
@@ -918,7 +903,7 @@ async fn validate_extracted_sqlite_db(extracted_db: &Path) -> Result<(), String>
         SELECT COUNT(*) AS cnt
         FROM sqlite_master
         WHERE type = 'table'
-          AND name IN ('products', 'stock_skus', 'import_batches', 'sale_lines', 'stock_movements')
+          AND name IN ('products', 'stock_skus', 'sale_lines', 'stock_movements', 'import_batches', 'sku_aliases')
         "#,
     )
     .fetch_one(&mut conn)
@@ -929,14 +914,28 @@ async fn validate_extracted_sqlite_db(extracted_db: &Path) -> Result<(), String>
         .try_get("cnt")
         .map_err(|e| format!("Failed to read schema table count: {e}"))?;
 
+    let version_row = sqlx::query("PRAGMA user_version;")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(|e| format!("Failed to read PRAGMA user_version from backup DB: {e}"))?;
+    let user_version: i64 = version_row
+        .try_get(0)
+        .map_err(|e| format!("Failed to decode PRAGMA user_version from backup DB: {e}"))?;
+
     conn.close()
         .await
         .map_err(|e| format!("Failed to close validation DB connection: {e}"))?;
 
-    if table_count < 5 {
+    if table_count < 6 {
         return Err(
             "Backup database does not contain expected P2P Manager schema tables".to_string(),
         );
+    }
+
+    if user_version != DB_SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported backup database user_version {user_version} (expected {DB_SCHEMA_VERSION})"
+        ));
     }
 
     Ok(())
@@ -1290,10 +1289,17 @@ mod tests {
         .expect("insert product");
         let product_id = prod_res.last_insert_rowid;
 
+        let sku_code = if pattern == "(none)" {
+            format!("{code}-{color}")
+        } else {
+            format!("{code}-{pattern}-{color}")
+        };
+        let sku_code_norm = sku_code.to_lowercase();
+
         let sku_res = execute_stmt(
             pool,
-            "INSERT INTO stock_skus (product_id, color) VALUES (?1, ?2)",
-            &[json!(product_id), json!(color)],
+            "INSERT INTO stock_skus (product_id, color, sku_code, sku_code_norm) VALUES (?1, ?2, ?3, ?4)",
+            &[json!(product_id), json!(color), json!(sku_code), json!(sku_code_norm)],
         )
         .await
         .expect("insert stock_sku");
@@ -1352,6 +1358,12 @@ mod tests {
             assert!(colors.iter().any(|r| r["name"] == json!(expected)));
         }
 
+        // Verify PRAGMA user_version = 1
+        let uv_rows = select_rows(pool, "PRAGMA user_version;", &[])
+            .await
+            .expect("pragma user_version");
+        assert_eq!(uv_rows[0]["user_version"], json!(DB_SCHEMA_VERSION));
+
         // Verify foreign key enforcement rejects invalid pattern
         let fk_err = execute_stmt(
             pool,
@@ -1360,6 +1372,24 @@ mod tests {
         )
         .await;
         assert!(fk_err.is_err(), "foreign key constraint must fail");
+
+        // Verify stock_skus.sku_code_norm uniqueness and movement_type CHECK constraint
+        let (pid, sku_id) = create_product_and_sku(pool, "3941", "ช้าง", "ขาว", Some(85.0)).await;
+        let dup_sku_err = execute_stmt(
+            pool,
+            "INSERT INTO stock_skus (product_id, color, sku_code, sku_code_norm) VALUES (?1, 'ดำ', '3941-ช้าง-ขาว', '3941-ช้าง-ขาว')",
+            &[json!(pid)],
+        )
+        .await;
+        assert!(dup_sku_err.is_err(), "duplicate sku_code_norm must be rejected");
+
+        let invalid_movement_err = execute_stmt(
+            pool,
+            "INSERT INTO stock_movements (stock_sku_id, movement_type, quantity, sign, occurred_at) VALUES (?1, 'ผลิต', 5, 1, '2026-05-01T00:00:00')",
+            &[json!(sku_id)],
+        )
+        .await;
+        assert!(invalid_movement_err.is_err(), "unsupported movement_type must be rejected");
     }
 
     #[tokio::test]
@@ -1414,14 +1444,14 @@ mod tests {
         let guard = state.pool.read().await;
         let pool = guard.as_ref().unwrap();
 
-        let (product_id, _) =
+        let (_, sku_id) =
             create_product_and_sku(pool, "3941", "ช้าง", "ขาว", Some(85.0)).await;
 
         // First global (NULL channel) alias succeeds
         execute_stmt(
             pool,
-            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, product_id) VALUES (NULL, 'seller_sku', 'elephant-3941', ?1)",
-            &[json!(product_id)],
+            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, stock_sku_id) VALUES (NULL, 'seller_sku', 'elephant-3941', ?1)",
+            &[json!(sku_id)],
         )
         .await
         .expect("insert global alias");
@@ -1429,8 +1459,8 @@ mod tests {
         // Duplicate global (NULL channel) alias with same (match_type, raw_value_norm) must fail
         let dup_null = execute_stmt(
             pool,
-            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, product_id) VALUES (NULL, 'seller_sku', 'elephant-3941', ?1)",
-            &[json!(product_id)],
+            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, stock_sku_id) VALUES (NULL, 'seller_sku', 'elephant-3941', ?1)",
+            &[json!(sku_id)],
         )
         .await;
         assert!(
@@ -1441,8 +1471,8 @@ mod tests {
         // Channel-specific alias with same raw_value_norm is allowed
         execute_stmt(
             pool,
-            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, product_id) VALUES ('Shopee', 'seller_sku', 'elephant-3941', ?1)",
-            &[json!(product_id)],
+            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, stock_sku_id) VALUES ('Shopee', 'seller_sku', 'elephant-3941', ?1)",
+            &[json!(sku_id)],
         )
         .await
         .expect("insert channel-specific alias");
@@ -1450,8 +1480,8 @@ mod tests {
         // Duplicate channel-specific alias fails
         let dup_shopee = execute_stmt(
             pool,
-            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, product_id) VALUES ('Shopee', 'seller_sku', 'elephant-3941', ?1)",
-            &[json!(product_id)],
+            "INSERT INTO sku_aliases (channel, match_type, raw_value_norm, stock_sku_id) VALUES ('Shopee', 'seller_sku', 'elephant-3941', ?1)",
+            &[json!(sku_id)],
         )
         .await;
         assert!(dup_shopee.is_err());
@@ -1469,7 +1499,7 @@ mod tests {
         // Pre-opening movement (should be ignored once a newer 'ยกมา' exists)
         execute_stmt(
             pool,
-            "INSERT INTO stock_movements (stock_sku_id, movement_type, quantity, sign, occurred_at, note) VALUES (?1, 'ผลิต', 50, 1, '2026-04-01T10:00:00', 'old prod')",
+            "INSERT INTO stock_movements (stock_sku_id, movement_type, quantity, sign, occurred_at, note) VALUES (?1, 'รับเข้า', 50, 1, '2026-04-01T10:00:00', 'old prod')",
             &[json!(sku_id)],
         )
         .await
@@ -1487,24 +1517,21 @@ mod tests {
                 imported_at: Some("2026-04-30T18:00:00".to_string()),
                 lines: vec![ImportSaleLineInput {
                     order_id: "OLD-1".to_string(),
-                    line_key: "3839|ดำ#1".to_string(),
+                    line_key: "3839-ดำ|ดำ#1".to_string(),
                     external_line_id: None,
                     order_date: Some("2026-05-05T12:00:00".to_string()),
                     order_status_raw: "สำเร็จ".to_string(),
                     is_cancelled: 0,
-                    seller_sku_raw: Some("3839".to_string()),
+                    seller_sku_raw: Some("3839-ดำ".to_string()),
                     product_name_raw: "Shirt".to_string(),
                     variation_raw: Some("ดำ".to_string()),
-                    parsed_code: Some("3839".to_string()),
-                    parsed_pattern: "(none)".to_string(),
                     quantity: 10,
                     returned_qty: 0,
                     net_quantity: 10,
                     product_id: Some(product_id),
                     stock_sku_id: Some(sku_id),
                     unit_cost_snapshot: Some(100.0),
-                    manual_product_override: 0,
-                    manual_color_override: 0,
+                    manual_override: 0,
                     net_revenue: None,
                     platform_fees: None,
                     currency: "THB".to_string(),
@@ -1523,10 +1550,10 @@ mod tests {
         .await
         .unwrap();
 
-        // Post-opening production (+5) and Facebook chat sale (-3) and a soft-voided mistake (should be excluded)
+        // Post-opening stock-in (+5) and Facebook chat sale (-3) and a soft-voided mistake (should be excluded)
         execute_stmt(
             pool,
-            "INSERT INTO stock_movements (stock_sku_id, movement_type, quantity, sign, occurred_at, note) VALUES (?1, 'ผลิต', 5, 1, '2026-05-02T09:00:00', 'batch 2')",
+            "INSERT INTO stock_movements (stock_sku_id, movement_type, quantity, sign, occurred_at, note) VALUES (?1, 'รับเข้า', 5, 1, '2026-05-02T09:00:00', 'batch 2')",
             &[json!(sku_id)],
         )
         .await
@@ -1559,48 +1586,42 @@ mod tests {
                 lines: vec![
                     ImportSaleLineInput {
                         order_id: "TT-100".to_string(),
-                        line_key: "3839|ดำ#1".to_string(),
+                        line_key: "3839-ดำ|ดำ#1".to_string(),
                         external_line_id: Some("ext-100".to_string()),
                         order_date: Some("2026-05-04T10:00:00".to_string()),
                         order_status_raw: "Completed".to_string(),
                         is_cancelled: 0,
-                        seller_sku_raw: Some("3839".to_string()),
+                        seller_sku_raw: Some("3839-ดำ".to_string()),
                         product_name_raw: "Shirt".to_string(),
                         variation_raw: Some("ดำ".to_string()),
-                        parsed_code: Some("3839".to_string()),
-                        parsed_pattern: "(none)".to_string(),
                         quantity: 5,
                         returned_qty: 1,
                         net_quantity: 4,
                         product_id: Some(product_id),
                         stock_sku_id: Some(sku_id),
                         unit_cost_snapshot: Some(100.0),
-                        manual_product_override: 0,
-                        manual_color_override: 0,
+                        manual_override: 0,
                         net_revenue: None,
                         platform_fees: None,
                         currency: "THB".to_string(),
                     },
                     ImportSaleLineInput {
                         order_id: "TT-101".to_string(),
-                        line_key: "3839|ดำ#1".to_string(),
+                        line_key: "3839-ดำ|ดำ#1".to_string(),
                         external_line_id: None,
                         order_date: Some("2026-05-04T11:00:00".to_string()),
                         order_status_raw: "ยกเลิกแล้ว".to_string(),
                         is_cancelled: 1,
-                        seller_sku_raw: Some("3839".to_string()),
+                        seller_sku_raw: Some("3839-ดำ".to_string()),
                         product_name_raw: "Shirt".to_string(),
                         variation_raw: Some("ดำ".to_string()),
-                        parsed_code: Some("3839".to_string()),
-                        parsed_pattern: "(none)".to_string(),
                         quantity: 2,
                         returned_qty: 0,
                         net_quantity: 0,
                         product_id: Some(product_id),
                         stock_sku_id: Some(sku_id),
                         unit_cost_snapshot: Some(100.0),
-                        manual_product_override: 0,
-                        manual_color_override: 0,
+                        manual_override: 0,
                         net_revenue: None,
                         platform_fees: None,
                         currency: "THB".to_string(),
@@ -1611,16 +1632,18 @@ mod tests {
         .await
         .unwrap();
 
-        // Expected current_stock: ยกมา(20) + ผลิต(5) - FBขาย(3) - TikTokขาย(4) = 18
-        // (old ผลิต 50 before ยกมา ignored; affects_stock=0 ignored; voided ignored; cancelled net_quantity=0 ignored)
+        // Expected current_stock: ยกมา(20) + รับเข้า(5) - FBขาย(3) - TikTokขาย(4) = 18
+        // (old รับเข้า 50 before ยกมา ignored; affects_stock=0 ignored; voided ignored; cancelled net_quantity=0 ignored)
         let stock_rows = select_rows(
             pool,
-            "SELECT current_stock, last_opening_at FROM v_current_stock WHERE stock_sku_id = ?1",
+            "SELECT sku_code, is_custom_sku, current_stock, last_opening_at FROM v_current_stock WHERE stock_sku_id = ?1",
             &[json!(sku_id)],
         )
         .await
         .unwrap();
         assert_eq!(stock_rows.len(), 1);
+        assert_eq!(stock_rows[0]["sku_code"], json!("3839-ดำ"));
+        assert_eq!(stock_rows[0]["is_custom_sku"], json!(0));
         assert_eq!(stock_rows[0]["current_stock"], json!(18));
         assert_eq!(stock_rows[0]["last_opening_at"], json!("2026-05-01T00:00:00"));
 
@@ -1664,19 +1687,16 @@ mod tests {
                     order_date: None,
                     order_status_raw: "ที่ต้องจัดส่ง".to_string(),
                     is_cancelled: 0,
-                    seller_sku_raw: Some("3941(ช้าง)".to_string()),
+                    seller_sku_raw: Some("3941-ช้าง-ขาว".to_string()),
                     product_name_raw: "Elephant".to_string(),
                     variation_raw: Some("ขาว".to_string()),
-                    parsed_code: Some("3941".to_string()),
-                    parsed_pattern: "ช้าง".to_string(),
                     quantity: 2,
                     returned_qty: 0,
                     net_quantity: 2,
                     product_id: Some(prod_auto),
                     stock_sku_id: Some(sku_auto),
                     unit_cost_snapshot: Some(80.0),
-                    manual_product_override: 0,
-                    manual_color_override: 0,
+                    manual_override: 0,
                     net_revenue: None,
                     platform_fees: None,
                     currency: "THB".to_string(),
@@ -1691,16 +1711,13 @@ mod tests {
                     seller_sku_raw: None,
                     product_name_raw: "Broken".to_string(),
                     variation_raw: None,
-                    parsed_code: None,
-                    parsed_pattern: "(none)".to_string(),
                     quantity: -1, // violates CHECK (quantity >= 0)
                     returned_qty: 0,
                     net_quantity: 0,
                     product_id: None,
                     stock_sku_id: None,
                     unit_cost_snapshot: None,
-                    manual_product_override: 0,
-                    manual_color_override: 0,
+                    manual_override: 0,
                     net_revenue: None,
                     platform_fees: None,
                     currency: "THB".to_string(),
@@ -1739,40 +1756,34 @@ mod tests {
                         seller_sku_raw: Some("".to_string()),
                         product_name_raw: "Special Shirt".to_string(),
                         variation_raw: Some("red-ish".to_string()),
-                        parsed_code: None,
-                        parsed_pattern: "(none)".to_string(),
                         quantity: 3,
                         returned_qty: 0,
                         net_quantity: 3,
                         product_id: None,
                         stock_sku_id: None,
                         unit_cost_snapshot: None,
-                        manual_product_override: 0,
-                        manual_color_override: 0,
+                        manual_override: 0,
                         net_revenue: None,
                         platform_fees: None,
                         currency: "THB".to_string(),
                     },
                     ImportSaleLineInput {
                         order_id: "SHP-2".to_string(),
-                        line_key: "3941(ช้าง)|ขาว#1".to_string(),
+                        line_key: "3941-ช้าง-ขาว|ขาว#1".to_string(),
                         external_line_id: None,
                         order_date: Some("2026-05-09T09:00:00".to_string()),
                         order_status_raw: "สำเร็จ".to_string(),
                         is_cancelled: 0,
-                        seller_sku_raw: Some("3941(ช้าง)".to_string()),
+                        seller_sku_raw: Some("3941-ช้าง-ขาว".to_string()),
                         product_name_raw: "Elephant".to_string(),
                         variation_raw: Some("ขาว".to_string()),
-                        parsed_code: Some("3941".to_string()),
-                        parsed_pattern: "ช้าง".to_string(),
                         quantity: 2,
                         returned_qty: 0,
                         net_quantity: 2,
                         product_id: Some(prod_auto),
                         stock_sku_id: Some(sku_auto),
                         unit_cost_snapshot: Some(80.0),
-                        manual_product_override: 0,
-                        manual_color_override: 0,
+                        manual_override: 0,
                         net_revenue: None,
                         platform_fees: None,
                         currency: "THB".to_string(),
@@ -1785,7 +1796,7 @@ mod tests {
         assert_eq!(batch_1.inserted_count, 2);
         assert_eq!(batch_1.updated_count, 0);
 
-        // Simulate user resolving SHP-1 in Needs Attention: sets product_id, unit_cost_snapshot, stock_sku_id, and override flags = 1
+        // Simulate user resolving SHP-1 in Needs Attention: sets product_id, unit_cost_snapshot, stock_sku_id, and manual_override = 1
         execute_stmt(
             pool,
             r#"
@@ -1793,8 +1804,7 @@ mod tests {
             SET product_id = ?1,
                 unit_cost_snapshot = 120.0,
                 stock_sku_id = ?2,
-                manual_product_override = 1,
-                manual_color_override = 1
+                manual_override = 1
             WHERE order_id = 'SHP-1'
             "#,
             &[json!(prod_manual), json!(sku_manual)],
@@ -1804,7 +1814,7 @@ mod tests {
 
         // 3. Re-import overlapping export:
         // - SHP-1 gains returned_qty = 1 (net_quantity drops 3 -> 2), while incoming parser still sees NULL product/sku.
-        //   Manual overrides MUST preserve prod_manual, unit_cost_snapshot=120.0, sku_manual!
+        //   Manual override MUST preserve prod_manual, unit_cost_snapshot=120.0, sku_manual!
         // - SHP-2 becomes ยกเลิกแล้ว (net_quantity = 0) without manual override, updating in place.
         let batch_2 = import_batch_tx(
             pool,
@@ -1826,40 +1836,34 @@ mod tests {
                         seller_sku_raw: Some("".to_string()),
                         product_name_raw: "Special Shirt".to_string(),
                         variation_raw: Some("red-ish".to_string()),
-                        parsed_code: None,
-                        parsed_pattern: "(none)".to_string(),
                         quantity: 3,
                         returned_qty: 1,
                         net_quantity: 2,
                         product_id: None,
                         stock_sku_id: None,
                         unit_cost_snapshot: None,
-                        manual_product_override: 0,
-                        manual_color_override: 0,
+                        manual_override: 0,
                         net_revenue: None,
                         platform_fees: None,
                         currency: "THB".to_string(),
                     },
                     ImportSaleLineInput {
                         order_id: "SHP-2".to_string(),
-                        line_key: "3941(ช้าง)|ขาว#1".to_string(),
+                        line_key: "3941-ช้าง-ขาว|ขาว#1".to_string(),
                         external_line_id: None,
                         order_date: Some("2026-05-09T09:00:00".to_string()),
                         order_status_raw: "ยกเลิกแล้ว".to_string(),
                         is_cancelled: 1,
-                        seller_sku_raw: Some("3941(ช้าง)".to_string()),
+                        seller_sku_raw: Some("3941-ช้าง-ขาว".to_string()),
                         product_name_raw: "Elephant".to_string(),
                         variation_raw: Some("ขาว".to_string()),
-                        parsed_code: Some("3941".to_string()),
-                        parsed_pattern: "ช้าง".to_string(),
                         quantity: 2,
                         returned_qty: 0,
                         net_quantity: 0,
                         product_id: Some(prod_auto),
                         stock_sku_id: Some(sku_auto),
                         unit_cost_snapshot: Some(85.0),
-                        manual_product_override: 0,
-                        manual_color_override: 0,
+                        manual_override: 0,
                         net_revenue: None,
                         platform_fees: None,
                         currency: "THB".to_string(),
@@ -1874,7 +1878,7 @@ mod tests {
 
         let shp1 = select_rows(
             pool,
-            "SELECT created_batch_id, last_batch_id, net_quantity, product_id, stock_sku_id, unit_cost_snapshot, manual_product_override, manual_color_override FROM sale_lines WHERE order_id = 'SHP-1'",
+            "SELECT created_batch_id, last_batch_id, net_quantity, product_id, stock_sku_id, unit_cost_snapshot, manual_override FROM sale_lines WHERE order_id = 'SHP-1'",
             &[],
         )
         .await
@@ -1885,8 +1889,7 @@ mod tests {
         assert_eq!(shp1[0]["product_id"], json!(prod_manual));
         assert_eq!(shp1[0]["stock_sku_id"], json!(sku_manual));
         assert_eq!(shp1[0]["unit_cost_snapshot"], json!(120.0));
-        assert_eq!(shp1[0]["manual_product_override"], json!(1));
-        assert_eq!(shp1[0]["manual_color_override"], json!(1));
+        assert_eq!(shp1[0]["manual_override"], json!(1));
 
         let shp2 = select_rows(
             pool,
@@ -1939,7 +1942,7 @@ mod tests {
                 .await
                 .expect("backup zip")
         };
-        assert_eq!(backup_res.manifest.schema_version, 1);
+        assert_eq!(backup_res.manifest.schema_version, BACKUP_SCHEMA_VERSION);
         assert_eq!(backup_res.image_count, 1);
         assert!(backup_zip_path.is_file());
 
@@ -1962,7 +1965,7 @@ mod tests {
             let pool = guard.as_ref().unwrap();
             execute_stmt(
                 pool,
-                "INSERT INTO stock_movements (stock_sku_id, movement_type, quantity, sign, occurred_at, note) VALUES (?1, 'ผลิต', 50, 1, '2026-05-02T00:00:00', 'post-backup mutation')",
+                "INSERT INTO stock_movements (stock_sku_id, movement_type, quantity, sign, occurred_at, note) VALUES (?1, 'รับเข้า', 50, 1, '2026-05-02T00:00:00', 'post-backup mutation')",
                 &[json!(sku_id)],
             )
             .await
@@ -1990,7 +1993,7 @@ mod tests {
         let restore_res = restore_zip_core(&state, &backup_zip_path)
             .await
             .expect("restore zip");
-        assert_eq!(restore_res.manifest.schema_version, 1);
+        assert_eq!(restore_res.manifest.schema_version, BACKUP_SCHEMA_VERSION);
         assert_eq!(restore_res.restored_image_count, 1);
 
         // Verify restored DB state and restored image
@@ -2108,26 +2111,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_api_sync_nullable_filename_color_aliases_and_batch_cascade() {
+    async fn test_api_sync_nullable_filename_and_batch_cascade() {
         let (_dir, state) = setup_test_state().await;
         let guard = state.pool.read().await;
         let pool = guard.as_ref().unwrap();
-
-        // Color alias uniqueness
-        execute_stmt(
-            pool,
-            "INSERT INTO color_aliases (raw_variation_norm, color) VALUES ('ฟ้าอ่อน', 'ฟ้า')",
-            &[],
-        )
-        .await
-        .unwrap();
-        assert!(execute_stmt(
-            pool,
-            "INSERT INTO color_aliases (raw_variation_norm, color) VALUES ('ฟ้าอ่อน', 'น้ำเงิน')",
-            &[],
-        )
-        .await
-        .is_err());
 
         // Deserialize ImportBatchInput with JSON booleans and api_sync + null filename
         let input: ImportBatchInput = serde_json::from_value(json!({

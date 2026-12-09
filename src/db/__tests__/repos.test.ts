@@ -3,12 +3,13 @@ import {
   addChannel,
   addColor,
   addPattern,
-  assignSaleLineColor,
-  assignSaleLineProduct,
+  assignSaleLineStockSku,
   createProduct,
   createStockSku,
-  deleteColorAlias,
+  deleteChannel,
+  deleteColor,
   deleteImportBatch,
+  deletePattern,
   deleteSkuAlias,
   getDashboardSummary,
   getProductByCodePattern,
@@ -16,7 +17,6 @@ import {
   getStockSkuById,
   getStockSkuByProductAndColor,
   listChannels,
-  listColorAliases,
   listColors,
   listCurrentStock,
   listImportBatches,
@@ -29,13 +29,11 @@ import {
   listStockLedger,
   listStockSkus,
   listStockSkusWithProduct,
-  listUnallocatedColorWarnings,
   recordStockMovement,
   setProductStatus,
   syncUnitCostSnapshotsForProduct,
   updateProduct,
   updateStockSku,
-  upsertColorAlias,
   upsertSkuAlias,
   voidStockMovement,
 } from '../index';
@@ -55,8 +53,8 @@ describe('src/db repositories integration (node:sqlite)', () => {
     db.close();
   });
 
-  describe('catalogRepo & seeded reference data', () => {
-    it('loads seeded channels, patterns, and colors and allows extending them', async () => {
+  describe('catalogRepo, standardized SKUs, cascade updates & safe reference deletes', () => {
+    it('loads seeded channels, patterns, and colors, extends them, and safely deletes unused items only', async () => {
       expect(await listChannels(db)).toEqual(['Facebook', 'Shopee', 'TikTok']);
       expect(await listPatterns(db)).toEqual([
         '(none)',
@@ -82,9 +80,43 @@ describe('src/db repositories integration (node:sqlite)', () => {
       expect(await listChannels(db)).toContain('Lazada');
       expect(await listPatterns(db)).toContain('ลายไทย');
       expect(await listColors(db)).toContain('ม่วง');
+
+      // Unused items can be deleted cleanly
+      await deleteChannel('Lazada', db);
+      await deletePattern('ลายไทย', db);
+      await deleteColor('ม่วง', db);
+      expect(await listChannels(db)).not.toContain('Lazada');
+      expect(await listPatterns(db)).not.toContain('ลายไทย');
+      expect(await listColors(db)).not.toContain('ม่วง');
+
+      // Default '(none)' pattern cannot be deleted
+      await expect(deletePattern('(none)', db)).rejects.toThrow(/ไม่สามารถลบลายมาตรฐาน/);
+
+      // Referenced items fail gracefully with Thai messages
+      const p = await createProduct(
+        { product_code: '3941', pattern: 'ช้าง', unit_cost: 80 },
+        db,
+      );
+      const sku = await createStockSku({ product_id: p.id, color: 'ดำ' }, db);
+      await recordStockMovement(
+        {
+          stock_sku_id: sku.id,
+          movement_type: 'ขาย',
+          quantity: 1,
+          channel: 'Facebook',
+          occurred_at: '2026-05-01T10:00:00',
+        },
+        db,
+      );
+
+      await expect(deletePattern('ช้าง', db)).rejects.toThrow(/ไม่สามารถลบลาย/);
+      await expect(deleteColor('ดำ', db)).rejects.toThrow(/ไม่สามารถลบสี/);
+      await expect(deleteChannel('Facebook', db)).rejects.toThrow(
+        /ไม่สามารถลบช่องทางขาย/,
+      );
     });
 
-    it('creates, queries, updates, and deactivates Products and Stock SKUs', async () => {
+    it('auto-generates standardized SKU codes, supports custom SKU opt-in, and cascades updateProduct safely without partial writes', async () => {
       const p1 = await createProduct(
         {
           product_code: ' 3941 ',
@@ -97,9 +129,6 @@ describe('src/db repositories integration (node:sqlite)', () => {
       );
       expect(p1.product_code).toBe('3941');
       expect(p1.pattern).toBe('ช้าง');
-      expect(p1.unit_cost).toBe(85);
-      expect(p1.sale_price).toBe(199);
-      expect(p1.status).toBe('active');
 
       const p2 = await createProduct(
         {
@@ -116,52 +145,117 @@ describe('src/db repositories integration (node:sqlite)', () => {
       expect(await getProductByCodePattern('3941', ' ช้าง ', db)).toEqual(p1);
       expect(await getProductByCodePattern('3839', '', db)).toEqual(p2);
 
-      const updatedP1 = await updateProduct(
-        p1.id,
-        { unit_cost: 90, note: 'revised fabric cost' },
+      // Auto-generated SKU with pattern: 3941-ช้าง-ดำ
+      const skuAuto = await createStockSku(
+        { product_id: p1.id, color: 'ดำ', low_stock_threshold: 8 },
         db,
       );
-      expect(updatedP1.unit_cost).toBe(90);
-      expect(updatedP1.note).toBe('revised fabric cost');
+      expect(skuAuto.sku_code).toBe('3941-ช้าง-ดำ');
+      expect(skuAuto.sku_code_norm).toBe('3941-ช้าง-ดำ');
+      expect(skuAuto.is_custom_sku).toBe(0);
+      expect(await getStockSkuById(skuAuto.id, db)).toEqual(skuAuto);
+      expect(await getStockSkuByProductAndColor(p1.id, ' ดำ ', db)).toEqual(
+        skuAuto,
+      );
 
-      const inactiveP2 = await setProductStatus(p2.id, 'inactive', db);
-      expect(inactiveP2.status).toBe('inactive');
-      expect((await listProducts(true, db)).map((p) => p.id)).toEqual([
-        p2.id,
-        p1.id,
-      ]);
-      expect((await listProducts(false, db)).map((p) => p.id)).toEqual([p1.id]);
+      // Auto-generated SKU with (none) pattern: 3839-ขาว
+      const skuNoPattern = await createStockSku(
+        { product_id: p2.id, color: 'ขาว' },
+        db,
+      );
+      expect(skuNoPattern.sku_code).toBe('3839-ขาว');
+      expect(skuNoPattern.is_custom_sku).toBe(0);
 
-      const sku = await createStockSku(
+      // Custom SKU opt-in on p1
+      const skuCustom = await createStockSku(
         {
           product_id: p1.id,
-          color: 'ดำ',
-          low_stock_threshold: 8,
+          color: 'แดง',
+          is_custom_sku: true,
+          sku_code: 'LEGACY-RED-01',
         },
         db,
       );
-      expect(sku.color).toBe('ดำ');
-      expect(sku.low_stock_threshold).toBe(8);
-      expect(await getStockSkuById(sku.id, db)).toEqual(sku);
-      expect(await getStockSkuByProductAndColor(p1.id, ' ดำ ', db)).toEqual(
-        sku,
-      );
+      expect(skuCustom.sku_code).toBe('LEGACY-RED-01');
+      expect(skuCustom.sku_code_norm).toBe('legacy-red-01');
+      expect(skuCustom.is_custom_sku).toBe(1);
 
-      const updatedSku = await updateStockSku(
-        sku.id,
-        { image_rel_path: 'images/sku_1.webp', low_stock_threshold: 10 },
+      // Reject empty custom SKU and duplicate SKU (case-insensitive)
+      await expect(
+        createStockSku(
+          { product_id: p1.id, color: 'เขียว', is_custom_sku: true, sku_code: '  ' },
+          db,
+        ),
+      ).rejects.toThrow(/กรุณาระบุรหัส SKU/);
+
+      await expect(
+        createStockSku(
+          {
+            product_id: p1.id,
+            color: 'เขียว',
+            is_custom_sku: true,
+            sku_code: 'legacy-red-01',
+          },
+          db,
+        ),
+      ).rejects.toThrow(/ซ้ำ/);
+
+      // Update product_code on p1 -> cascades to auto SKU, preserves custom SKU!
+      const updatedP1 = await updateProduct(
+        p1.id,
+        { product_code: '4941', unit_cost: 90, note: 'revised fabric cost' },
         db,
       );
-      expect(updatedSku.image_rel_path).toBe('images/sku_1.webp');
-      expect(updatedSku.low_stock_threshold).toBe(10);
+      expect(updatedP1.product_code).toBe('4941');
+      expect(updatedP1.unit_cost).toBe(90);
+
+      const skuAutoAfter = (await getStockSkuById(skuAuto.id, db))!;
+      const skuCustomAfter = (await getStockSkuById(skuCustom.id, db))!;
+      expect(skuAutoAfter.sku_code).toBe('4941-ช้าง-ดำ');
+      expect(skuAutoAfter.sku_code_norm).toBe('4941-ช้าง-ดำ');
+      expect(skuCustomAfter.sku_code).toBe('LEGACY-RED-01');
+      expect(skuCustomAfter.is_custom_sku).toBe(1);
+
+      // Pre-check collision on updateProduct: create a custom SKU on p2 with '5000-ช้าง-ดำ',
+      // then try renaming p1 to '5000' -> MUST fail with Thai error and leave p1 & children unchanged!
+      await createStockSku(
+        {
+          product_id: p2.id,
+          color: 'ฟ้า',
+          is_custom_sku: true,
+          sku_code: '5000-ช้าง-ดำ',
+        },
+        db,
+      );
+      await expect(
+        updateProduct(p1.id, { product_code: '5000' }, db),
+      ).rejects.toThrow(/ซ้ำ/);
+      expect((await getProductById(p1.id, db))?.product_code).toBe('4941');
+      expect((await getStockSkuById(skuAuto.id, db))?.sku_code).toBe('4941-ช้าง-ดำ');
+
+      // Toggling custom SKU back to auto recomputes standard SKU
+      const revertedToAuto = await updateStockSku(
+        skuCustom.id,
+        { is_custom_sku: false, image_rel_path: 'images/sku_2.webp' },
+        db,
+      );
+      expect(revertedToAuto.is_custom_sku).toBe(0);
+      expect(revertedToAuto.sku_code).toBe('4941-ช้าง-แดง');
+      expect(revertedToAuto.image_rel_path).toBe('images/sku_2.webp');
+
+      // Status filtering & joined list
+      const inactiveP2 = await setProductStatus(p2.id, 'inactive', db);
+      expect(inactiveP2.status).toBe('inactive');
+      expect((await listProducts(false, db)).map((p) => p.id)).toEqual([p1.id]);
 
       const skus = await listStockSkus(p1.id, db);
-      expect(skus).toHaveLength(1);
+      expect(skus).toHaveLength(2);
 
       const joined = await listStockSkusWithProduct(db);
-      expect(joined).toHaveLength(1);
-      expect(joined[0].product_code).toBe('3941');
-      expect(joined[0].product_name).toBe('กางเกงช้าง ขายาว');
+      expect(joined.find((s) => s.id === skuAuto.id)?.sku_code).toBe('4941-ช้าง-ดำ');
+      expect(joined.find((s) => s.id === skuAuto.id)?.product_name).toBe(
+        'กางเกงช้าง ขายาว',
+      );
 
       await expect(
         createProduct({ product_code: '   ' }, db),
@@ -175,46 +269,44 @@ describe('src/db repositories integration (node:sqlite)', () => {
     });
   });
 
-  describe('aliasRepo', () => {
-    it('upserts global (NULL channel) and channel-scoped SKU aliases and Color aliases without duplicates', async () => {
+  describe('aliasRepo (retargeted to stock_sku_id)', () => {
+    it('upserts global (NULL channel) and channel-scoped SKU aliases pointing to stock_sku_id without duplicates', async () => {
       const p1 = await createProduct(
         { product_code: '3941', pattern: 'ช้าง', unit_cost: 80 },
         db,
       );
-      const p2 = await createProduct(
-        { product_code: '3734', pattern: 'ดอก', unit_cost: 90 },
-        db,
-      );
+      const sku1 = await createStockSku({ product_id: p1.id, color: 'ดำ' }, db);
+      const sku2 = await createStockSku({ product_id: p1.id, color: 'ขาว' }, db);
 
       const global1 = await upsertSkuAlias(
         {
           channel: null,
           match_type: 'seller_sku',
           raw_value_norm: '  ELEPHANT - 3941 ',
-          product_id: p1.id,
+          stock_sku_id: sku1.id,
         },
         db,
       );
-      // Upsert same global key with new product_id updates in place
+      // Upsert same global key with new stock_sku_id updates in place
       const global2 = await upsertSkuAlias(
         {
           channel: '   ',
           match_type: 'seller_sku',
           raw_value_norm: 'elephant - 3941',
-          product_id: p2.id,
+          stock_sku_id: sku2.id,
         },
         db,
       );
       expect(global2.id).toBe(global1.id);
       expect(global2.channel).toBeNull();
-      expect(global2.product_id).toBe(p2.id);
+      expect(global2.stock_sku_id).toBe(sku2.id);
 
       const shopeeAlias = await upsertSkuAlias(
         {
           channel: 'Shopee',
           match_type: 'seller_sku',
           raw_value_norm: 'elephant - 3941',
-          product_id: p1.id,
+          stock_sku_id: sku1.id,
         },
         db,
       );
@@ -223,26 +315,11 @@ describe('src/db repositories integration (node:sqlite)', () => {
 
       await deleteSkuAlias(shopeeAlias.id, db);
       expect(await listSkuAliases(db)).toHaveLength(1);
-
-      const ca1 = await upsertColorAlias(
-        { raw_variation_norm: ' สีดำล้วน ', color: 'ดำ' },
-        db,
-      );
-      const ca2 = await upsertColorAlias(
-        { raw_variation_norm: 'สีดำล้วน', color: 'น้ำเงิน' },
-        db,
-      );
-      expect(ca2.id).toBe(ca1.id);
-      expect(ca2.color).toBe('น้ำเงิน');
-      expect(await listColorAliases(db)).toHaveLength(1);
-
-      await deleteColorAlias(ca1.id, db);
-      expect(await listColorAliases(db)).toHaveLength(0);
     });
   });
 
-  describe('A7: stockRepo movement ledger, ยกมา anchoring, duplicate rejection, and void recovery', () => {
-    it('supports all 6 movement types, anchors at latest ยกมา, rejects missing channel on ขาย and duplicate ยกมา, and voids cleanly', async () => {
+  describe('A7: stockRepo 4 movement types, ยกมา anchoring, duplicate rejection, and void recovery', () => {
+    it('supports all 4 v2 movement types, exposes sku_code, anchors at latest ยกมา, rejects missing channel on ขาย and duplicate ยกมา, and voids cleanly', async () => {
       const product = await createProduct(
         {
           product_code: '3941',
@@ -262,7 +339,7 @@ describe('src/db repositories integration (node:sqlite)', () => {
       await recordStockMovement(
         {
           stock_sku_id: sku.id,
-          movement_type: 'ผลิต',
+          movement_type: 'รับเข้า',
           quantity: 100,
           occurred_at: '2026-04-15T10:00:00',
           note: 'pre-count production',
@@ -288,7 +365,7 @@ describe('src/db repositories integration (node:sqlite)', () => {
         recordStockMovement(
           {
             stock_sku_id: sku.id,
-            movement_type: 'ผลิต',
+            movement_type: 'รับเข้า',
             quantity: 0,
             occurred_at: '2026-05-01T12:00:00',
           },
@@ -322,13 +399,14 @@ describe('src/db repositories integration (node:sqlite)', () => {
         ),
       ).rejects.toThrow(/Duplicate Opening Balance/i);
 
-      // Exercise remaining movement types: ผลิต (+10), ขาย Facebook (-4), คืน (+2), ปรับเพิ่ม (+3), ปรับลด (-1)
+      // Exercise remaining v2 movement types: รับเข้า (+15), ขาย Facebook (-4), ปรับลด (-5)
       await recordStockMovement(
         {
           stock_sku_id: sku.id,
-          movement_type: 'ผลิต',
-          quantity: 10,
+          movement_type: 'รับเข้า',
+          quantity: 15,
           occurred_at: '2026-05-02T09:00:00',
+          note: 'production batch + return',
         },
         db,
       );
@@ -343,25 +421,6 @@ describe('src/db repositories integration (node:sqlite)', () => {
         },
         db,
       );
-      await recordStockMovement(
-        {
-          stock_sku_id: sku.id,
-          movement_type: 'คืน',
-          quantity: 2,
-          channel: 'Facebook',
-          occurred_at: '2026-05-03T10:00:00',
-        },
-        db,
-      );
-      await recordStockMovement(
-        {
-          stock_sku_id: sku.id,
-          movement_type: 'ปรับเพิ่ม',
-          quantity: 3,
-          occurred_at: '2026-05-03T11:00:00',
-        },
-        db,
-      );
       const mistakenAdj = await recordStockMovement(
         {
           stock_sku_id: sku.id,
@@ -373,9 +432,11 @@ describe('src/db repositories integration (node:sqlite)', () => {
         db,
       );
 
-      // 30 + 10 - 4 + 2 + 3 - 5 = 36
+      // 30 + 15 - 4 - 5 = 36
       let stockRows = await listCurrentStock(db);
       expect(stockRows).toHaveLength(1);
+      expect(stockRows[0].sku_code).toBe('3941-ช้าง-ขาว');
+      expect(stockRows[0].is_custom_sku).toBe(0);
       expect(stockRows[0].current_stock).toBe(36);
       expect(stockRows[0].last_opening_at).toBe('2026-05-01T00:00:00');
 
@@ -398,12 +459,14 @@ describe('src/db repositories integration (node:sqlite)', () => {
 
       const activeManual = await listManualMovements(sku.id, false, db);
       const allManual = await listManualMovements(sku.id, true, db);
-      expect(activeManual).toHaveLength(6);
-      expect(allManual).toHaveLength(7);
+      expect(activeManual).toHaveLength(4);
+      expect(allManual).toHaveLength(5);
 
       const ledger = await listStockLedger(sku.id, 50, db);
-      expect(ledger).toHaveLength(6);
-      expect(ledger[0].movement_type).toBe('ปรับเพิ่ม');
+      expect(ledger).toHaveLength(4);
+      expect(ledger[0].movement_type).toBe('ขาย');
+      expect(ledger[0].sku_code).toBe('3941-ช้าง-ขาว');
+      expect(ledger[0].is_custom_sku).toBe(0);
 
       // Voiding an opening balance allows re-entering 'ยกมา' at the exact same timestamp
       await voidStockMovement(opening.id, 'recount needed', db);
@@ -419,13 +482,13 @@ describe('src/db repositories integration (node:sqlite)', () => {
       );
       expect(correctedOpening.quantity).toBe(25);
       stockRows = await listCurrentStock(db);
-      // 25 + 10 - 4 + 2 + 3 = 36
+      // 25 + 15 - 4 = 36
       expect(stockRows[0].current_stock).toBe(36);
     });
   });
 
-  describe('salesRepo & dashboardRepo', () => {
-    it('tracks Needs Attention queues, unallocated color warnings, batch rollback, and multi-channel dashboard summary', async () => {
+  describe('salesRepo & dashboardRepo (v2 attention queues + day/week/month time series)', () => {
+    it('tracks unmatched_sku & missing_cost queues, atomic assignSaleLineStockSku, batch rollback, and daily/weekly/monthly dashboard summaries', async () => {
       const p1 = await createProduct(
         {
           product_code: '3941',
@@ -450,8 +513,12 @@ describe('src/db repositories integration (node:sqlite)', () => {
         { product_id: p1.id, color: 'ขาว' },
         db,
       );
+      const skuNoCostWhite = await createStockSku(
+        { product_id: pNoCost.id, color: 'ขาว' },
+        db,
+      );
 
-      // Opening stock = 20 for 3941 ช้าง ขาว
+      // Opening stock = 20 for 3941-ช้าง-ขาว
       await recordStockMovement(
         {
           stock_sku_id: sku1White.id,
@@ -461,7 +528,7 @@ describe('src/db repositories integration (node:sqlite)', () => {
         },
         db,
       );
-      // Manual Facebook sale of 3 units on 2026-05-03
+      // Manual Facebook sale of 3 units on 2026-05-03 (Sunday, week of 2026-04-27)
       await recordStockMovement(
         {
           stock_sku_id: sku1White.id,
@@ -496,15 +563,13 @@ describe('src/db repositories integration (node:sqlite)', () => {
         lines: [
           {
             order_id: 'SP-APR-1',
-            line_key: '3941(ช้าง)|ขาว#1',
+            line_key: '3941-ช้าง-ขาว|ขาว#1',
             order_date: '2026-04-20T10:00:00',
             order_status_raw: 'สำเร็จ',
             is_cancelled: 0,
-            seller_sku_raw: '3941(ช้าง)',
+            seller_sku_raw: '3941-ช้าง-ขาว',
             product_name_raw: 'กางเกงช้าง',
             variation_raw: 'ขาว',
-            parsed_code: '3941',
-            parsed_pattern: 'ช้าง',
             quantity: 5,
             returned_qty: 0,
             net_quantity: 5,
@@ -515,7 +580,7 @@ describe('src/db repositories integration (node:sqlite)', () => {
         ],
       });
 
-      // Batch 2: Active May Shopee batch (affects_stock = 1) with attention lines
+      // Batch 2: Active May Shopee batch (affects_stock = 1) with unmatched_sku & missing_cost
       const mayShopeeBatch = await db.importBatchTx({
         channel: 'Shopee',
         period_label: '2026-05',
@@ -525,15 +590,13 @@ describe('src/db repositories integration (node:sqlite)', () => {
         lines: [
           {
             order_id: 'SP-MAY-1',
-            line_key: '3941(ช้าง)|ขาว#1',
+            line_key: '3941-ช้าง-ขาว|ขาว#1',
             order_date: '2026-05-05T10:00:00',
             order_status_raw: 'สำเร็จ',
             is_cancelled: 0,
-            seller_sku_raw: '3941(ช้าง)',
+            seller_sku_raw: '3941-ช้าง-ขาว',
             product_name_raw: 'กางเกงช้าง',
             variation_raw: 'ขาว',
-            parsed_code: '3941',
-            parsed_pattern: 'ช้าง',
             quantity: 4,
             returned_qty: 0,
             net_quantity: 4,
@@ -542,27 +605,8 @@ describe('src/db repositories integration (node:sqlite)', () => {
             unit_cost_snapshot: 80,
           },
           {
-            // Unmatched color warning
+            // unmatched_sku
             order_id: 'SP-MAY-2',
-            line_key: '3941(ช้าง)|weird#1',
-            order_date: '2026-05-06T11:00:00',
-            order_status_raw: 'สำเร็จ',
-            is_cancelled: 0,
-            seller_sku_raw: '3941(ช้าง)',
-            product_name_raw: 'กางเกงช้าง',
-            variation_raw: 'สีพิเศษ',
-            parsed_code: '3941',
-            parsed_pattern: 'ช้าง',
-            quantity: 2,
-            returned_qty: 0,
-            net_quantity: 2,
-            product_id: p1.id,
-            stock_sku_id: null,
-            unit_cost_snapshot: 80,
-          },
-          {
-            // Blank SKU -> no_product_code
-            order_id: 'SP-MAY-3',
             line_key: '|ขาว#1',
             order_date: '2026-05-07T12:00:00',
             order_status_raw: 'สำเร็จ',
@@ -570,8 +614,6 @@ describe('src/db repositories integration (node:sqlite)', () => {
             seller_sku_raw: '',
             product_name_raw: 'Mystery Item',
             variation_raw: 'ขาว',
-            parsed_code: null,
-            parsed_pattern: '(none)',
             quantity: 1,
             returned_qty: 0,
             net_quantity: 1,
@@ -580,22 +622,20 @@ describe('src/db repositories integration (node:sqlite)', () => {
             unit_cost_snapshot: null,
           },
           {
-            // Missing cost -> missing_product_or_cost
-            order_id: 'SP-MAY-4',
-            line_key: '3839|ขาว#1',
+            // missing_cost (matched to skuNoCostWhite, but pNoCost.unit_cost is NULL)
+            order_id: 'SP-MAY-3',
+            line_key: '3839-ขาว|ขาว#1',
             order_date: '2026-05-08T12:00:00',
             order_status_raw: 'สำเร็จ',
             is_cancelled: 0,
-            seller_sku_raw: '3839',
+            seller_sku_raw: '3839-ขาว',
             product_name_raw: 'กางเกงพื้น',
             variation_raw: 'ขาว',
-            parsed_code: '3839',
-            parsed_pattern: '(none)',
             quantity: 2,
             returned_qty: 0,
             net_quantity: 2,
             product_id: pNoCost.id,
-            stock_sku_id: null,
+            stock_sku_id: skuNoCostWhite.id,
             unit_cost_snapshot: null,
           },
         ],
@@ -611,15 +651,13 @@ describe('src/db repositories integration (node:sqlite)', () => {
         lines: [
           {
             order_id: 'TT-MAY-1',
-            line_key: '3941(ช้าง)|ขาว#1',
-            order_date: '2026-05-09T14:00:00',
+            line_key: '3941-ช้าง-ขาว|ขาว#1',
+            order_date: '2026-05-05T14:00:00',
             order_status_raw: 'Completed',
             is_cancelled: 0,
-            seller_sku_raw: '3941(ช้าง)',
+            seller_sku_raw: '3941-ช้าง-ขาว',
             product_name_raw: 'กางเกงช้าง',
             variation_raw: 'ขาว',
-            parsed_code: '3941',
-            parsed_pattern: 'ช้าง',
             quantity: 3,
             returned_qty: 1,
             net_quantity: 2,
@@ -636,51 +674,49 @@ describe('src/db repositories integration (node:sqlite)', () => {
         histBatch.batch_id,
       ]);
 
-      // Stock check: 20 - 3 (FB) - 4 (SP-MAY-1) - 2 (TT-MAY-1) = 11
-      // (SP-APR-1 had affects_stock=0 AND occurred before 2026-05-01)
+      // Stock check for 3941-ช้าง-ขาว: 20 - 3 (FB) - 4 (SP-MAY-1) - 2 (TT-MAY-1) = 11
       const stock = await listCurrentStock(db);
-      expect(stock[0].current_stock).toBe(11);
-
-      // Attention queues
-      expect(await listNeedsAttentionLines('no_product_code', db)).toHaveLength(1);
       expect(
-        await listNeedsAttentionLines('missing_product_or_cost', db),
-      ).toHaveLength(1);
-      expect(await listNeedsAttentionLines('unmatched_color', db)).toHaveLength(2);
+        stock.find((s) => s.stock_sku_id === sku1White.id)?.current_stock,
+      ).toBe(11);
 
-      // Unallocated color warnings (p1: 2 units, pNoCost: 2 units)
-      const warnings = await listUnallocatedColorWarnings(db);
-      expect(warnings).toHaveLength(2);
-      expect(warnings.find((w) => w.product_id === p1.id)?.unallocated_units).toBe(2);
+      // Attention queues (2 orthogonal issue types)
+      const unmatchedQueue = await listNeedsAttentionLines('unmatched_sku', db);
+      expect(unmatchedQueue).toHaveLength(1);
+      expect(unmatchedQueue[0].order_id).toBe('SP-MAY-2');
+      expect(unmatchedQueue[0].issues).toEqual(['unmatched_sku']);
 
-      // Dashboard summary across all dates:
-      // Shopee: SP-APR-1 (5*80=400, rev 1000) + SP-MAY-1 (4*80=320, rev 800) + SP-MAY-2 (2*80=160, rev 400)
-      //         + SP-MAY-3 (1*0=0, rev 0, unresolved) + SP-MAY-4 (2*0=0, rev 300, unresolved) => 14 units, cogs 880, rev 2500
+      const missingCostQueue = await listNeedsAttentionLines('missing_cost', db);
+      expect(missingCostQueue).toHaveLength(1);
+      expect(missingCostQueue[0].order_id).toBe('SP-MAY-3');
+      expect(missingCostQueue[0].sku_code).toBe('3839-ขาว');
+      expect(missingCostQueue[0].color).toBe('ขาว');
+      expect(missingCostQueue[0].issues).toEqual(['missing_cost']);
+
+      // Dashboard summary across all dates (default granularity = 'day')
+      // Shopee: SP-APR-1 (5*80=400, rev 1000) + SP-MAY-1 (4*80=320, rev 800) + SP-MAY-2 (1, unresolved) + SP-MAY-3 (2, rev 300, unresolved) => 12 units, cogs 720, rev 2100
       // TikTok: TT-MAY-1 (2*80=160, rev 400) => 2 units, cogs 160, rev 400
       // Facebook: manual 3*80=240, rev 600 => 3 units, cogs 240, rev 600
-      // Total: 19 units, cogs 1280, rev 3500
-      const fullSummary = await getDashboardSummary({}, db);
-      expect(fullSummary.net_units_sold).toBe(19);
-      expect(fullSummary.total_cogs).toBe(1280);
-      expect(fullSummary.total_estimated_revenue).toBe(3500);
-      expect(fullSummary.unresolved_cost_lines).toBe(2);
-      expect(fullSummary.unmatched_color_units).toBe(4);
-      expect(fullSummary.by_channel).toEqual([
+      // Total: 17 units, cogs 1120, rev 3100
+      const dailySummary = await getDashboardSummary({ granularity: 'day' }, db);
+      expect(dailySummary.net_units_sold).toBe(17);
+      expect(dailySummary.total_cogs).toBe(1120);
+      expect(dailySummary.total_estimated_revenue).toBe(3100);
+      expect(dailySummary.unresolved_cost_lines).toBe(2);
+      expect(dailySummary.by_channel).toEqual([
         {
           channel: 'Facebook',
           net_units_sold: 3,
           cogs: 240,
           estimated_revenue: 600,
           unresolved_cost_lines: 0,
-          unmatched_color_units: 0,
         },
         {
           channel: 'Shopee',
-          net_units_sold: 14,
-          cogs: 880,
-          estimated_revenue: 2500,
+          net_units_sold: 12,
+          cogs: 720,
+          estimated_revenue: 2100,
           unresolved_cost_lines: 2,
-          unmatched_color_units: 4,
         },
         {
           channel: 'TikTok',
@@ -688,27 +724,65 @@ describe('src/db repositories integration (node:sqlite)', () => {
           cogs: 160,
           estimated_revenue: 400,
           unresolved_cost_lines: 0,
-          unmatched_color_units: 0,
         },
       ]);
+      // 2026-05-05 combines SP-MAY-1 (4) + TT-MAY-1 (2) = 6 units
+      expect(dailySummary.by_period.map((p) => p.bucket_key)).toEqual([
+        '2026-04-20',
+        '2026-05-03',
+        '2026-05-05',
+        '2026-05-07',
+        '2026-05-08',
+      ]);
+      expect(
+        dailySummary.by_period.find((p) => p.bucket_key === '2026-05-05'),
+      ).toMatchObject({
+        net_units_sold: 6,
+        cogs: 480,
+        estimated_revenue: 1200,
+      });
+
+      // Weekly granularity (Monday-start):
+      // 2026-04-20 (Mon) -> week 2026-04-20 (5 units)
+      // 2026-05-03 (Sun) -> week 2026-04-27 (3 units)
+      // 2026-05-05/07/08 -> week 2026-05-04 (6 + 1 + 2 = 9 units)
+      const weeklySummary = await getDashboardSummary({ granularity: 'week' }, db);
+      expect(weeklySummary.by_period.map((p) => p.bucket_key)).toEqual([
+        '2026-04-20',
+        '2026-04-27',
+        '2026-05-04',
+      ]);
+      expect(
+        weeklySummary.by_period.find((p) => p.bucket_key === '2026-05-04')
+          ?.net_units_sold,
+      ).toBe(9);
+
+      // Monthly granularity: 2026-04 (5 units), 2026-05 (12 units)
+      const monthlySummary = await getDashboardSummary(
+        { granularity: 'month' },
+        db,
+      );
+      expect(monthlySummary.by_period.map((p) => p.bucket_key)).toEqual([
+        '2026-04',
+        '2026-05',
+      ]);
+      expect(monthlySummary.by_period[0].net_units_sold).toBe(5);
+      expect(monthlySummary.by_period[1].net_units_sold).toBe(12);
 
       // Date-filtered May-only dashboard excludes SP-APR-1
       const maySummary = await getDashboardSummary(
         { startDate: '2026-05-01', endDate: '2026-05-31' },
         db,
       );
-      expect(maySummary.net_units_sold).toBe(14);
-      expect(maySummary.total_cogs).toBe(880);
-      expect(maySummary.total_estimated_revenue).toBe(2500);
+      expect(maySummary.net_units_sold).toBe(12);
+      expect(maySummary.total_cogs).toBe(720);
 
-      // Update unit_cost on p1 from 80 to 120 -> historical snapshot stays 80
+      // Update unit_cost on p1 from 80 to 120 -> marketplace snapshots stay 80
       await updateProduct(p1.id, { unit_cost: 120 }, db);
       const afterCostEdit = await getDashboardSummary({}, db);
-      // Note: manual Facebook movement reads p.unit_cost dynamically (3 * 120 = 360, +120 delta)
-      // whereas marketplace lines keep unit_cost_snapshot = 80!
       expect(
         afterCostEdit.by_channel.find((c) => c.channel === 'Shopee')?.cogs,
-      ).toBe(880);
+      ).toBe(720);
       expect(
         afterCostEdit.by_channel.find((c) => c.channel === 'TikTok')?.cogs,
       ).toBe(160);
@@ -718,25 +792,29 @@ describe('src/db repositories integration (node:sqlite)', () => {
       const synced = await syncUnitCostSnapshotsForProduct(pNoCost.id, db);
       expect(synced).toBe(1);
 
-      // Assign product & color manually and verify manual flags
-      const spMay3 = (await listSaleLinesByBatch(mayShopeeBatch.batch_id, db)).find(
-        (l) => l.order_id === 'SP-MAY-3',
+      // Atomic assignSaleLineStockSku sets product_id, stock_sku_id, unit_cost_snapshot, manual_override = 1
+      const spMay2 = (await listSaleLinesByBatch(mayShopeeBatch.batch_id, db)).find(
+        (l) => l.order_id === 'SP-MAY-2',
       )!;
-      await assignSaleLineProduct(spMay3.id, p1.id, true, db);
-      await assignSaleLineColor(spMay3.id, sku1White.id, true, db);
-      const updatedSpMay3 = (
+      await assignSaleLineStockSku(spMay2.id, sku1White.id, true, db);
+      const updatedSpMay2 = (
         await listSaleLinesByBatch(mayShopeeBatch.batch_id, db)
-      ).find((l) => l.order_id === 'SP-MAY-3')!;
-      expect(updatedSpMay3.manual_product_override).toBe(1);
-      expect(updatedSpMay3.manual_color_override).toBe(1);
-      expect(updatedSpMay3.unit_cost_snapshot).toBe(120);
+      ).find((l) => l.order_id === 'SP-MAY-2')!;
+      expect(updatedSpMay2.stock_sku_id).toBe(sku1White.id);
+      expect(updatedSpMay2.product_id).toBe(p1.id);
+      expect(updatedSpMay2.unit_cost_snapshot).toBe(120);
+      expect(updatedSpMay2.manual_override).toBe(1);
 
       // Rollback TikTok batch cleanly deletes its line and restores stock
       await deleteImportBatch(mayTikTokBatch.batch_id, db);
       expect(await listSaleLinesByBatch(mayTikTokBatch.batch_id, db)).toHaveLength(
         0,
       );
-      expect((await listCurrentStock(db))[0].current_stock).toBe(12); // 20 - 3(FB) - 4(SP-MAY-1) - 1(SP-MAY-3)
+      // 20 - 3(FB) - 4(SP-MAY-1) - 1(SP-MAY-2) = 12
+      expect(
+        (await listCurrentStock(db)).find((s) => s.stock_sku_id === sku1White.id)
+          ?.current_stock,
+      ).toBe(12);
     });
   });
 });

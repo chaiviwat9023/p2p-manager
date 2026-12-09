@@ -1,9 +1,17 @@
 export type MarketplaceChannel = 'Shopee' | 'TikTok';
 
-export type AttentionIssueType =
-  | 'no_product_code'
-  | 'missing_product_or_cost'
-  | 'unmatched_color';
+export type AttentionIssueType = 'unmatched_sku' | 'missing_cost';
+
+export type TimeGranularity = 'day' | 'week' | 'month';
+
+export interface TimeSeriesPoint {
+  bucket_key: string;
+  label: string;
+  net_units_sold: number;
+  cogs: number;
+  estimated_revenue: number;
+  unresolved_cost_lines: number;
+}
 
 export interface RawSaleLine {
   channel: MarketplaceChannel;
@@ -33,6 +41,7 @@ export interface StockSkuEntry {
   id: number;
   product_id: number;
   color: string;
+  sku_code: string;
   status: 'active' | 'inactive';
 }
 
@@ -41,18 +50,11 @@ export interface SkuAliasRule {
   channel: string | null;
   match_type: 'seller_sku' | 'product_name';
   raw_value_norm: string;
-  product_id: number;
-}
-
-export interface ColorAliasRule {
-  raw_variation_norm: string;
-  color: string;
+  stock_sku_id: number;
 }
 
 export interface ResolvedSaleLine extends RawSaleLine {
   is_cancelled: boolean;
-  parsed_code: string | null;
-  parsed_pattern: string;
   net_quantity: number;
   product_id: number | null;
   stock_sku_id: number | null;

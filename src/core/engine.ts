@@ -1,30 +1,40 @@
-import {
-  DEFAULT_PATTERN,
-  normalizeMatchKey,
-  normalizePattern,
-  parseSellerSku,
-  resolveColor,
-} from './normalization';
+import { DEFAULT_PATTERN, normalizeMatchKey } from './normalization';
 import type {
   AttentionIssueType,
-  ColorAliasRule,
   MarketplaceChannel,
   ProductCatalogEntry,
   RawSaleLine,
   ResolvedSaleLine,
   SkuAliasRule,
   StockSkuEntry,
+  TimeGranularity,
 } from './types';
 
 /** Raw marketplace status representing a cancelled order on both Shopee and TikTok. */
 export const CANCELLED_ORDER_STATUS = 'ยกเลิกแล้ว';
 
+const THAI_SHORT_MONTHS = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+] as const;
+
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_MONTH_KEY_RE = /^(\d{4})-(\d{2})$/;
+
 export interface ResolutionContext {
   products: ProductCatalogEntry[];
   stockSkus: StockSkuEntry[];
-  colors: string[];
   skuAliases: SkuAliasRule[];
-  colorAliases: ColorAliasRule[];
 }
 
 export interface ProductAggregation {
@@ -36,7 +46,6 @@ export interface ProductAggregation {
   cogs: number;
   estimated_revenue: number;
   unresolved_cost_lines: number;
-  unmatched_color_units: number;
 }
 
 export interface ChannelAggregation {
@@ -48,7 +57,6 @@ export interface ChannelAggregation {
   cogs: number;
   estimated_revenue: number;
   unresolved_cost_lines: number;
-  unmatched_color_units: number;
 }
 
 export interface EngineSummary {
@@ -59,7 +67,6 @@ export interface EngineSummary {
   cogs: number;
   estimated_revenue: number;
   unresolved_cost_lines: number;
-  unmatched_color_units: number;
   attention_lines: number;
   by_product: ProductAggregation[];
   by_channel: ChannelAggregation[];
@@ -96,10 +103,6 @@ export function computeNetUnits(
   };
 }
 
-function makeCodePatternKey(code: string, pattern: string): string {
-  return `${normalizeMatchKey(code)}|${normalizeMatchKey(normalizePattern(pattern))}`;
-}
-
 function makeSkuAliasKey(
   channel: string | null,
   matchType: 'seller_sku' | 'product_name',
@@ -109,15 +112,11 @@ function makeSkuAliasKey(
   return `${channelKey}|${matchType}|${normalizeMatchKey(rawValueNorm)}`;
 }
 
-function makeStockSkuKey(productId: number, color: string): string {
-  return `${productId}|${normalizeMatchKey(color)}`;
-}
-
-function resolveProductViaAliases(
+function resolveStockSkuViaAliases(
   line: RawSaleLine,
   skuAliasMap: Map<string, number>,
-  productById: Map<number, ProductCatalogEntry>,
-): ProductCatalogEntry | null {
+  stockSkuById: Map<number, StockSkuEntry>,
+): StockSkuEntry | null {
   const sellerSkuNorm = normalizeMatchKey(line.seller_sku_raw);
   const productNameNorm = normalizeMatchKey(line.product_name_raw);
 
@@ -136,11 +135,11 @@ function resolveProductViaAliases(
   }
 
   for (const key of candidateKeys) {
-    const productId = skuAliasMap.get(key);
-    if (productId !== undefined) {
-      const product = productById.get(productId);
-      if (product !== undefined) {
-        return product;
+    const stockSkuId = skuAliasMap.get(key);
+    if (stockSkuId !== undefined) {
+      const stockSku = stockSkuById.get(stockSkuId);
+      if (stockSku !== undefined) {
+        return stockSku;
       }
     }
   }
@@ -149,39 +148,41 @@ function resolveProductViaAliases(
 }
 
 /**
- * Resolves raw marketplace Sale Lines against catalog Products, Stock SKUs, and teachable aliases,
- * computing Net Units Sold, COGS, Estimated Revenue, Needs Attention issues, and summary rollups.
+ * Resolves raw marketplace Sale Lines against standardized Stock SKUs and teachable SKU Aliases
+ * using a strict 2-layer exact lookup:
+ * 1. Exact normalized match of `seller_sku_raw` against `stockSkus[].sku_code`.
+ * 2. Exact normalized match on `skuAliases` (`channel|seller_sku` -> `*|seller_sku` -> `channel|product_name` -> `*|product_name`).
+ *
+ * Computes Net Units Sold, COGS, Estimated Revenue, Needs Attention issues (`unmatched_sku` | `missing_cost`),
+ * and summary rollups.
  */
 export function resolveSaleLines(
   lines: RawSaleLine[],
   ctx: ResolutionContext,
 ): { resolved: ResolvedSaleLine[]; summary: EngineSummary } {
   const productById = new Map<number, ProductCatalogEntry>();
-  const productByCodePattern = new Map<string, ProductCatalogEntry>();
-
   for (const product of ctx.products) {
     productById.set(product.id, product);
-    const cpKey = makeCodePatternKey(product.product_code, product.pattern);
-    const existing = productByCodePattern.get(cpKey);
-    if (!existing || (existing.status !== 'active' && product.status === 'active')) {
-      productByCodePattern.set(cpKey, product);
+  }
+
+  const stockSkuById = new Map<number, StockSkuEntry>();
+  const stockSkuByCodeNorm = new Map<string, StockSkuEntry>();
+  for (const stockSku of ctx.stockSkus) {
+    stockSkuById.set(stockSku.id, stockSku);
+    const codeNorm = normalizeMatchKey(stockSku.sku_code);
+    if (codeNorm.length > 0) {
+      const existing = stockSkuByCodeNorm.get(codeNorm);
+      if (!existing || (existing.status !== 'active' && stockSku.status === 'active')) {
+        stockSkuByCodeNorm.set(codeNorm, stockSku);
+      }
     }
   }
 
   const skuAliasMap = new Map<string, number>();
   for (const rule of ctx.skuAliases) {
-    const key = makeSkuAliasKey(rule.channel, rule.match_type, rule.raw_value_norm);
     if (normalizeMatchKey(rule.raw_value_norm).length > 0) {
-      skuAliasMap.set(key, rule.product_id);
-    }
-  }
-
-  const stockSkuMap = new Map<string, StockSkuEntry>();
-  for (const stockSku of ctx.stockSkus) {
-    const key = makeStockSkuKey(stockSku.product_id, stockSku.color);
-    const existing = stockSkuMap.get(key);
-    if (!existing || (existing.status !== 'active' && stockSku.status === 'active')) {
-      stockSkuMap.set(key, stockSku);
+      const key = makeSkuAliasKey(rule.channel, rule.match_type, rule.raw_value_norm);
+      skuAliasMap.set(key, rule.stock_sku_id);
     }
   }
 
@@ -192,7 +193,6 @@ export function resolveSaleLines(
   let totalCogs = 0;
   let totalEstimatedRevenue = 0;
   let unresolvedCostLines = 0;
-  let unmatchedColorUnits = 0;
   let attentionLines = 0;
 
   for (let i = 0; i < lines.length; i++) {
@@ -202,34 +202,31 @@ export function resolveSaleLines(
       line.quantity,
       line.returned_qty,
     );
-    const { parsed_code, parsed_pattern } = parseSellerSku(line.seller_sku_raw);
 
-    let product = resolveProductViaAliases(line, skuAliasMap, productById);
-    if (product === null && parsed_code !== null) {
-      product =
-        productByCodePattern.get(makeCodePatternKey(parsed_code, parsed_pattern)) ?? null;
+    // Layer 1: Exact normalized match on stock_skus.sku_code
+    const sellerSkuNorm = normalizeMatchKey(line.seller_sku_raw);
+    let matchedStockSku: StockSkuEntry | null =
+      sellerSkuNorm.length > 0 ? (stockSkuByCodeNorm.get(sellerSkuNorm) ?? null) : null;
+
+    // Layer 2: Exact normalized match on sku_aliases -> stock_sku_id
+    if (matchedStockSku === null) {
+      matchedStockSku = resolveStockSkuViaAliases(line, skuAliasMap, stockSkuById);
     }
 
-    let stockSkuId: number | null = null;
-    if (product !== null) {
-      const matchedColor = resolveColor(line.variation_raw, ctx.colors, ctx.colorAliases);
-      if (matchedColor !== null) {
-        const stockSku = stockSkuMap.get(makeStockSkuKey(product.id, matchedColor));
-        stockSkuId = stockSku?.id ?? null;
-      }
+    // Atomic parent Product lookup
+    const product =
+      matchedStockSku !== null ? (productById.get(matchedStockSku.product_id) ?? null) : null;
+    if (product === null) {
+      matchedStockSku = null;
     }
 
     // Cancelled or fully-returned (0-unit) lines do not clutter Needs Attention.
     const issues: AttentionIssueType[] = [];
     if (!is_cancelled && net_quantity > 0) {
-      if (product === null && parsed_code === null) {
-        issues.push('no_product_code');
-      } else if (product === null || product.unit_cost === null) {
-        issues.push('missing_product_or_cost');
-      }
-
-      if (product !== null && stockSkuId === null) {
-        issues.push('unmatched_color');
+      if (matchedStockSku === null || product === null) {
+        issues.push('unmatched_sku');
+      } else if (product.unit_cost === null) {
+        issues.push('missing_cost');
       }
     }
 
@@ -264,10 +261,6 @@ export function resolveSaleLines(
       totalEstimatedRevenue += estimatedRevenue;
     }
 
-    if (!is_cancelled && net_quantity > 0 && product !== null && stockSkuId === null) {
-      unmatchedColorUnits += net_quantity;
-    }
-
     if (issues.length > 0) {
       attentionLines += 1;
     }
@@ -275,11 +268,9 @@ export function resolveSaleLines(
     resolved[i] = {
       ...line,
       is_cancelled,
-      parsed_code,
-      parsed_pattern,
       net_quantity,
       product_id: product?.id ?? null,
-      stock_sku_id: stockSkuId,
+      stock_sku_id: matchedStockSku?.id ?? null,
       unit_cost_snapshot: unitCostSnapshot,
       estimated_revenue: estimatedRevenue,
       cogs,
@@ -297,7 +288,6 @@ export function resolveSaleLines(
       cogs: totalCogs,
       estimated_revenue: totalEstimatedRevenue,
       unresolved_cost_lines: unresolvedCostLines,
-      unmatched_color_units: unmatchedColorUnits,
       attention_lines: attentionLines,
       by_product: aggregateByProduct(resolved, ctx.products),
       by_channel: aggregateByChannel(resolved),
@@ -306,7 +296,7 @@ export function resolveSaleLines(
 }
 
 /**
- * Aggregates resolved Sale Lines by Product (or unresolved code/pattern bucket).
+ * Aggregates resolved Sale Lines by Product (or unresolved Seller SKU / Product Name bucket).
  */
 export function aggregateByProduct(
   resolved: ResolvedSaleLine[],
@@ -325,23 +315,23 @@ export function aggregateByProduct(
     const key =
       line.product_id !== null
         ? `id:${line.product_id}`
-        : `unresolved:${line.parsed_code ?? '(none)'}|${line.parsed_pattern || DEFAULT_PATTERN}`;
+        : `unresolved:${normalizeMatchKey(line.seller_sku_raw) || normalizeMatchKey(line.product_name_raw) || DEFAULT_PATTERN}`;
 
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = {
         product_id: line.product_id,
-        product_code: catalogProduct?.product_code ?? line.parsed_code,
-        pattern: catalogProduct?.pattern ?? (line.parsed_pattern || DEFAULT_PATTERN),
+        product_code: catalogProduct?.product_code ?? null,
+        pattern: catalogProduct?.pattern ?? DEFAULT_PATTERN,
         product_name:
           catalogProduct?.name ||
           line.product_name_raw ||
-          (line.parsed_code ? `${line.parsed_code} ${line.parsed_pattern}` : '(unresolved)'),
+          line.seller_sku_raw ||
+          '(unresolved)',
         net_units_sold: 0,
         cogs: 0,
         estimated_revenue: 0,
         unresolved_cost_lines: 0,
-        unmatched_color_units: 0,
       };
       buckets.set(key, bucket);
     }
@@ -355,15 +345,6 @@ export function aggregateByProduct(
 
     if (line.estimated_revenue !== null) {
       bucket.estimated_revenue += line.estimated_revenue;
-    }
-
-    if (
-      !line.is_cancelled &&
-      line.net_quantity > 0 &&
-      line.product_id !== null &&
-      line.stock_sku_id === null
-    ) {
-      bucket.unmatched_color_units += line.net_quantity;
     }
   }
 
@@ -395,7 +376,6 @@ export function aggregateByChannel(resolved: ResolvedSaleLine[]): ChannelAggrega
         cogs: 0,
         estimated_revenue: 0,
         unresolved_cost_lines: 0,
-        unmatched_color_units: 0,
       };
       buckets.set(line.channel, bucket);
     }
@@ -417,16 +397,113 @@ export function aggregateByChannel(resolved: ResolvedSaleLine[]): ChannelAggrega
     if (line.estimated_revenue !== null) {
       bucket.estimated_revenue += line.estimated_revenue;
     }
-
-    if (
-      !line.is_cancelled &&
-      line.net_quantity > 0 &&
-      line.product_id !== null &&
-      line.stock_sku_id === null
-    ) {
-      bucket.unmatched_color_units += line.net_quantity;
-    }
   }
 
   return Array.from(buckets.values()).sort((a, b) => a.channel.localeCompare(b.channel));
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function pad4(n: number): string {
+  return String(n).padStart(4, '0');
+}
+
+function parseIsoCalendarDate(
+  isoDate: string,
+): { year: number; month: number; day: number } | null {
+  const prefix = (isoDate ?? '').trim().slice(0, 10);
+  const match = ISO_DATE_PREFIX_RE.exec(prefix);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  // Validate exact calendar date using pure UTC integer math (never pass YYYY-MM-DD to new Date)
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return { year, month, day };
+}
+
+/**
+ * Computes a timezone-safe calendar bucket key from an ISO date or timestamp prefix:
+ * - `day`: `YYYY-MM-DD`
+ * - `week`: Monday-start `YYYY-MM-DD`
+ * - `month`: `YYYY-MM`
+ *
+ * Returns `''` if `isoDate` does not start with a valid calendar `YYYY-MM-DD` prefix.
+ */
+export function getPeriodBucketKey(
+  isoDate: string,
+  granularity: TimeGranularity,
+): string {
+  const parsed = parseIsoCalendarDate(isoDate);
+  if (!parsed) return '';
+
+  const { year, month, day } = parsed;
+  if (granularity === 'day') {
+    return `${pad4(year)}-${pad2(month)}-${pad2(day)}`;
+  }
+
+  if (granularity === 'month') {
+    return `${pad4(year)}-${pad2(month)}`;
+  }
+
+  // Monday-start week key via pure UTC integer arithmetic
+  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  const daysSinceMonday = (utcDate.getUTCDay() + 6) % 7;
+  const monday = new Date(Date.UTC(year, month - 1, day - daysSinceMonday));
+  return `${pad4(monday.getUTCFullYear())}-${pad2(monday.getUTCMonth() + 1)}-${pad2(monday.getUTCDate())}`;
+}
+
+/**
+ * Formats a calendar bucket key (`YYYY-MM-DD` or `YYYY-MM`) into a concise Thai display label.
+ */
+export function formatPeriodBucketLabel(
+  key: string,
+  granularity: TimeGranularity,
+): string {
+  const trimmed = (key ?? '').trim();
+  if (trimmed.length === 0) return '';
+
+  if (granularity === 'month') {
+    const match = ISO_MONTH_KEY_RE.exec(trimmed);
+    if (!match) return trimmed;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    if (month < 1 || month > 12) return trimmed;
+    return `${THAI_SHORT_MONTHS[month - 1]} ${year}`;
+  }
+
+  const parsed = parseIsoCalendarDate(trimmed);
+  if (!parsed) return trimmed;
+
+  const { year, month, day } = parsed;
+  if (granularity === 'day') {
+    return `${day} ${THAI_SHORT_MONTHS[month - 1]} ${year}`;
+  }
+
+  // Week range: Monday (key) through Sunday (+6 days)
+  const end = new Date(Date.UTC(year, month - 1, day + 6));
+  const endYear = end.getUTCFullYear();
+  const endMonth = end.getUTCMonth() + 1;
+  const endDay = end.getUTCDate();
+
+  if (year === endYear && month === endMonth) {
+    return `${day}–${endDay} ${THAI_SHORT_MONTHS[month - 1]} ${year}`;
+  }
+  if (year === endYear) {
+    return `${day} ${THAI_SHORT_MONTHS[month - 1]}–${endDay} ${THAI_SHORT_MONTHS[endMonth - 1]} ${year}`;
+  }
+  return `${day} ${THAI_SHORT_MONTHS[month - 1]} ${year}–${endDay} ${THAI_SHORT_MONTHS[endMonth - 1]} ${endYear}`;
 }

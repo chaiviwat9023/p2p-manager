@@ -9,6 +9,9 @@ export {
   addPattern,
   createProduct,
   createStockSku,
+  deleteChannel,
+  deleteColor,
+  deletePattern,
   getProductByCodePattern,
   getProductById,
   getStockSkuById,
@@ -25,17 +28,13 @@ export {
 } from './catalogRepo';
 
 export {
-  deleteColorAlias,
   deleteSkuAlias,
-  listColorAliases,
   listSkuAliases,
-  upsertColorAlias,
   upsertSkuAlias,
 } from './aliasRepo';
 
 export {
-  assignSaleLineColor,
-  assignSaleLineProduct,
+  assignSaleLineStockSku,
   deleteImportBatch,
   listImportBatches,
   listNeedsAttentionLines,
@@ -48,7 +47,6 @@ export {
   listCurrentStock,
   listManualMovements,
   listStockLedger,
-  listUnallocatedColorWarnings,
   recordStockMovement,
   voidStockMovement,
 } from './stockRepo';

@@ -5,10 +5,13 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   History,
+  Layers,
   Loader2,
-  ShieldCheck,
+  PackageCheck,
   Trash2,
+  TrendingUp,
   Upload,
+  Wallet,
 } from 'lucide-react';
 import type { MarketplaceChannel } from '../../core';
 import {
@@ -23,6 +26,13 @@ import {
   rollbackImportBatch,
   type ImportPreviewReport,
 } from '../../services';
+import {
+  Badge,
+  Card,
+  EmptyState,
+  MetricCard,
+  PageHeader,
+} from '../components';
 
 export interface ImportPageProps {
   onImported?: () => void;
@@ -169,7 +179,6 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
       if (!picked) return;
       await runPreviewFromBuffer(picked.filename, picked.buffer);
     } catch (err) {
-      // If Tauri dialog fails outside desktop shell, fall back to browser file input.
       if (fileInputRef.current && !isTauriRuntime()) {
         fileInputRef.current.click();
         return;
@@ -274,50 +283,36 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
   };
 
   const totalPreviewIssues = preview
-    ? preview.issueCounts.no_product_code +
-      preview.issueCounts.missing_product_or_cost +
-      preview.issueCounts.unmatched_color
+    ? preview.issueCounts.unmatched_sku + preview.issueCounts.missing_cost
     : 0;
 
   return (
-    <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
-            นำเข้าไฟล์ยอดขาย Shopee / TikTok
-          </h1>
-          <p className="mt-1 text-sm text-stone-600">
-            อัปโหลดไฟล์คำสั่งซื้อ (.xlsx) เพื่อคำนวณต้นทุน COGS และตัดสต็อกอัตโนมัติ (รองรับการนำเข้าซ้ำโดยไม่ออกยอดซ้ำ)
-          </p>
-        </div>
-      </div>
-
-      {/* Privacy Notice Banner */}
-      <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-950">
-        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-        <div>
-          <p className="font-medium text-emerald-900">
-            นโยบายความเป็นส่วนตัว (Zero Buyer PII)
-          </p>
-          <p className="mt-0.5 text-emerald-800">
-            ระบบอ่านเฉพาะคอลัมน์คำสั่งซื้อ รหัส Seller SKU ชื่อสินค้า ตัวเลือก และจำนวนสินค้าเท่านั้น
-            จะไม่อ่าน ไม่บันทึก และไม่แสดงข้อมูลส่วนบุคคลของผู้ซื้อ (ชื่อผู้รับ เบอร์โทรศัพท์ หรือที่อยู่จัดส่ง)
-          </p>
-        </div>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Marketplace Import"
+        title="นำเข้าไฟล์ยอดขาย Shopee / TikTok"
+        subtitle="อัปโหลดไฟล์คำสั่งซื้อ (.xlsx) เพื่อจับคู่รหัส Stock SKU คำนวณต้นทุน COGS และตัดสต็อกอัตโนมัติ (นำเข้าซ้ำได้โดยไม่เกิดยอดซ้ำ)"
+        badge={
+          <Badge variant="success" dot>
+            2-Step Safe Import
+          </Badge>
+        }
+      />
 
       {/* Error / Status Alerts */}
       {errorMsg && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+        >
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="text-xs font-medium text-rose-700 hover:text-rose-900"
+            className="shrink-0 text-xs font-medium text-rose-700 hover:text-rose-950"
           >
             ปิด
           </button>
@@ -325,15 +320,18 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
       )}
 
       {statusMsg && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-stone-200 bg-stone-100 px-4 py-3 text-sm text-stone-800">
+        <div
+          role="status"
+          className="flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950"
+        >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
             <span>{statusMsg}</span>
           </div>
           <button
             type="button"
             onClick={() => setStatusMsg(null)}
-            className="text-xs font-medium text-stone-600 hover:text-stone-900"
+            className="shrink-0 text-xs font-medium text-emerald-800 hover:text-emerald-950"
           >
             ปิด
           </button>
@@ -342,29 +340,35 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
 
       {/* Commit Result Banner */}
       {commitResult && (
-        <div className="rounded-xl border border-emerald-200 bg-white p-5 shadow-xs">
+        <Card className="border-emerald-200 bg-emerald-50/25">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" />
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+              </div>
               <div>
-                <h2 className="text-base font-semibold text-stone-900">
-                  นำเข้าข้อมูลสำเร็จ (Batch #{commitResult.batchId})
-                </h2>
-                <p className="mt-1 text-sm text-stone-600">
-                  {commitResult.channel} · งวด <span className="font-medium text-stone-800">{commitResult.periodLabel}</span> ·{' '}
-                  <span className="font-medium text-stone-800">{commitResult.filename}</span> ·{' '}
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold text-slate-900">
+                    นำเข้าข้อมูลสำเร็จ
+                  </h2>
+                  <Badge variant="success">Batch #{commitResult.batchId}</Badge>
+                </div>
+                <p className="mt-1 text-xs text-slate-600">
+                  {commitResult.channel} · งวด{' '}
+                  <span className="font-semibold text-slate-800">{commitResult.periodLabel}</span> ·{' '}
+                  <span className="font-medium text-slate-800">{commitResult.filename}</span> ·{' '}
                   {commitResult.affectsStock ? 'ตัดสต็อกอัตโนมัติ' : 'คำนวณต้นทุนอย่างเดียว'}
                 </p>
-                <div className="mt-2 flex flex-wrap gap-3 text-sm tabular-nums">
-                  <span className="rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
+                <div className="mt-2.5 flex flex-wrap gap-2 text-xs tabular-nums">
+                  <Badge variant="success" size="md">
                     เพิ่มใหม่ {formatNumber(commitResult.insertedCount)} รายการ
-                  </span>
-                  <span className="rounded-md bg-sky-50 px-2.5 py-1 font-medium text-sky-800">
+                  </Badge>
+                  <Badge variant="info" size="md">
                     อัปเดตเดิม {formatNumber(commitResult.updatedCount)} รายการ
-                  </span>
-                  <span className="rounded-md bg-stone-100 px-2.5 py-1 text-stone-700">
+                  </Badge>
+                  <Badge variant="neutral" size="md">
                     รวมทั้งหมด {formatNumber(commitResult.rowCount)} รายการ
-                  </span>
+                  </Badge>
                 </div>
               </div>
             </div>
@@ -378,23 +382,27 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                 <span>
                   ไปจัดการรายการรอตรวจสอบ ({formatNumber(commitResult.unresolvedCount)})
                 </span>
-                <ArrowRight className="h-4 w-4" />
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
           </div>
-        </div>
+        </Card>
       )}
 
-      {/* Import Form Card */}
-      <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-xs">
-        <h2 className="text-base font-semibold text-stone-900">
-          1. เลือกช่องทางและไฟล์รายงานคำสั่งซื้อ
-        </h2>
-
-        <div className="mt-4 grid gap-5 lg:grid-cols-12">
+      {/* Step 1: Select Channel & File */}
+      <Card
+        title="ขั้นตอนที่ 1: เลือกช่องทางและไฟล์รายงานคำสั่งซื้อ"
+        subtitle="จับคู่แบบตรงมาตรฐานกับ Stock SKU และกฎ SKU Alias ก่อนยืนยันบันทึกลงฐานข้อมูล"
+        headerBadge={
+          <Badge variant={preview ? 'success' : 'neutral'}>
+            {preview ? 'อ่านไฟล์แล้ว' : 'รอเลือกไฟล์'}
+          </Badge>
+        }
+      >
+        <div className="grid gap-5 lg:grid-cols-12">
           {/* Channel Selector */}
           <div className="lg:col-span-6">
-            <label className="block text-sm font-medium text-stone-700">
+            <label className="block text-xs font-semibold text-slate-700">
               ช่องทางการขาย (Channel)
             </label>
             <div className="mt-2 grid grid-cols-2 gap-3">
@@ -403,18 +411,18 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                 onClick={() => handleChannelChange('Shopee')}
                 className={`rounded-xl border p-3.5 text-left transition ${
                   channel === 'Shopee'
-                    ? 'border-orange-500 bg-orange-50/70 ring-1 ring-orange-500'
-                    : 'border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50'
+                    ? 'border-orange-500 bg-orange-50/60 ring-1 ring-orange-500/80'
+                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-stone-900">Shopee</span>
-                  <span className="rounded bg-orange-100 px-2 py-0.5 text-xs font-medium text-orange-800">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">Shopee</span>
+                  <span className="rounded-md bg-orange-100 px-2 py-0.5 font-mono text-[11px] font-medium text-orange-800">
                     orders
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-stone-600">
-                  ไฟล์ .xlsx ชีต <code className="font-mono">orders</code> (หัวตารางภาษาไทย แถว 1)
+                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                  ไฟล์ .xlsx ชีต <code className="font-mono text-slate-800">orders</code> (หัวตารางภาษาไทย แถว 1)
                 </p>
               </button>
 
@@ -423,18 +431,18 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                 onClick={() => handleChannelChange('TikTok')}
                 className={`rounded-xl border p-3.5 text-left transition ${
                   channel === 'TikTok'
-                    ? 'border-stone-900 bg-stone-100/90 ring-1 ring-stone-900'
-                    : 'border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50'
+                    ? 'border-slate-900 bg-slate-100/80 ring-1 ring-slate-900'
+                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-stone-900">TikTok</span>
-                  <span className="rounded bg-stone-200 px-2 py-0.5 text-xs font-medium text-stone-800">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">TikTok</span>
+                  <span className="rounded-md bg-slate-200 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-800">
                     OrderSKUList
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-stone-600">
-                  ไฟล์ .xlsx ชีต <code className="font-mono">OrderSKUList</code> (ข้ามแถวที่ 2 อัตโนมัติ)
+                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                  ไฟล์ .xlsx ชีต <code className="font-mono text-slate-800">OrderSKUList</code> (ข้ามแถวที่ 2 อัตโนมัติ)
                 </p>
               </button>
             </div>
@@ -444,7 +452,7 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
           <div className="lg:col-span-3">
             <label
               htmlFor="import-period-label"
-              className="block text-sm font-medium text-stone-700"
+              className="block text-xs font-semibold text-slate-700"
             >
               งวด / เดือน (Period Label)
             </label>
@@ -454,33 +462,33 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
               value={periodLabel}
               onChange={(e) => handlePeriodChange(e.target.value)}
               placeholder="2026-05"
-              className="mt-2 w-full rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-900 shadow-2xs focus:border-stone-500 focus:outline-none"
+              className="wb-input mt-2 tabular-nums"
             />
-            <p className="mt-1 text-xs text-stone-500">
-              ใช้จัดกลุ่มชุดนำเข้า เช่น <code className="font-mono">2026-05</code>
+            <p className="mt-1.5 text-xs text-slate-500">
+              ใช้จัดกลุ่มชุดนำเข้า เช่น <code className="font-mono text-slate-700">2026-05</code>
             </p>
           </div>
 
-          {/* File Picker Button */}
+          {/* File Picker */}
           <div className="flex flex-col justify-between lg:col-span-3">
-            <span className="block text-sm font-medium text-stone-700">
-              ไฟล์ .xlsx
+            <span className="block text-xs font-semibold text-slate-700">
+              ไฟล์รายงานคำสั่งซื้อ (.xlsx)
             </span>
             <div className="mt-2">
               <button
                 type="button"
                 disabled={isParsing || isCommitting}
                 onClick={() => void handlePickFileClick()}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-stone-900 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-60"
+                className="wb-btn-primary w-full py-2.5"
               >
                 {isParsing ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                     <span>กำลังอ่านไฟล์...</span>
                   </>
                 ) : (
                   <>
-                    <Upload className="h-4 w-4" />
+                    <Upload className="h-4 w-4" aria-hidden="true" />
                     <span>{preview ? 'เลือกไฟล์ .xlsx ใหม่' : 'เลือกไฟล์ .xlsx'}</span>
                   </>
                 )}
@@ -493,7 +501,7 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                 className="hidden"
               />
             </div>
-            <p className="mt-1 text-xs text-stone-500">
+            <p className="mt-1.5 text-xs text-slate-500">
               {isTauriRuntime()
                 ? 'เปิดหน้าต่างเลือกไฟล์บนเครื่อง'
                 : 'โหมดเว็บ: เลือกไฟล์ .xlsx จากเครื่อง'}
@@ -502,64 +510,44 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
         </div>
 
         {/* affects_stock toggle */}
-        <div className="mt-4 rounded-lg border border-stone-200 bg-stone-50 px-4 py-3">
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/80 px-4 py-3">
           <label className="flex cursor-pointer items-start gap-3">
             <input
               type="checkbox"
               checked={affectsStock}
               onChange={(e) => handleAffectsStockChange(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-stone-300 text-stone-900 focus:ring-stone-600"
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-600"
             />
             <div className="text-sm">
-              <span className="font-medium text-stone-900">
+              <span className="font-medium text-slate-900">
                 ตัดสต็อกอัตโนมัติจากยอดขายนี้
               </span>
-              <span className="ml-1.5 text-stone-600">
+              <span className="ml-1.5 text-slate-600">
                 — ปิดไว้หากนำเข้าไฟล์ย้อนหลังเพื่อคำนวณต้นทุนอย่างเดียว
               </span>
             </div>
           </label>
         </div>
-      </section>
+      </Card>
 
-      {/* Preview Panel */}
+      {/* Step 2: Preview & Confirm */}
       {preview && (
-        <section className="rounded-xl border border-stone-300 bg-white p-5 shadow-xs">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-stone-200 pb-4">
-            <div className="flex items-start gap-3">
-              <div className="rounded-lg bg-stone-100 p-2.5 text-stone-700">
-                <FileSpreadsheet className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-stone-900">
-                  2. ตรวจสอบตัวอย่างก่อนนำเข้า (Preview)
-                </h2>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-stone-600">
-                  <span className="font-medium text-stone-900">{preview.filename}</span>
-                  <span>·</span>
-                  <span className="rounded bg-stone-100 px-2 py-0.5 font-medium text-stone-800">
-                    {preview.channel}
-                  </span>
-                  <span>งวด {preview.periodLabel || '-'}</span>
-                  <span
-                    className={`rounded px-2 py-0.5 font-medium ${
-                      preview.affectsStock
-                        ? 'bg-emerald-50 text-emerald-800'
-                        : 'bg-amber-50 text-amber-800'
-                    }`}
-                  >
-                    {preview.affectsStock ? 'ตัดสต็อกอัตโนมัติ' : 'คำนวณต้นทุนอย่างเดียว'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5">
+        <Card
+          className="border-slate-300"
+          title="ขั้นตอนที่ 2: ตรวจสอบตัวอย่างก่อนนำเข้า (Preview)"
+          subtitle={`${preview.filename} · ${preview.channel} · งวด ${preview.periodLabel || '-'}`}
+          headerBadge={
+            <Badge variant={preview.affectsStock ? 'success' : 'warning'} dot>
+              {preview.affectsStock ? 'ตัดสต็อกอัตโนมัติ' : 'คำนวณต้นทุนอย่างเดียว'}
+            </Badge>
+          }
+          actions={
+            <>
               <button
                 type="button"
                 disabled={isCommitting}
                 onClick={() => setPreview(null)}
-                className="rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+                className="wb-btn-secondary"
               >
                 ยกเลิก
               </button>
@@ -567,80 +555,68 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                 type="button"
                 disabled={isCommitting || preview.resolvedLines.length === 0}
                 onClick={() => void handleConfirmImport()}
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
+                className="wb-btn-accent"
               >
                 {isCommitting ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                     <span>กำลังบันทึกข้อมูล...</span>
                   </>
                 ) : (
                   <>
-                    <CheckCircle2 className="h-4 w-4" />
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                     <span>ยืนยันนำเข้าข้อมูล</span>
                   </>
                 )}
               </button>
-            </div>
-          </div>
-
+            </>
+          }
+        >
           {/* Key Preview Metrics */}
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-stone-200 bg-stone-50/60 p-3.5">
-              <p className="text-xs font-medium text-stone-500">จำนวนรายการทั้งหมด</p>
-              <p className="mt-1 text-xl font-semibold text-stone-900 tabular-nums">
-                {formatNumber(preview.totalRows)} แถว
-              </p>
-              <p className="mt-1 text-xs text-stone-600 tabular-nums">
-                ใช้งาน {formatNumber(preview.activeRows)} · ยกเลิกแล้ว{' '}
-                {formatNumber(preview.cancelledRows)}
-                {preview.skippedEmptyRows > 0
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <MetricCard
+              label="จำนวนรายการทั้งหมด"
+              value={`${formatNumber(preview.totalRows)} แถว`}
+              subtitle={`ใช้งาน ${formatNumber(preview.activeRows)} · ยกเลิกแล้ว ${formatNumber(preview.cancelledRows)}${
+                preview.skippedEmptyRows > 0
                   ? ` · ข้ามแถวว่าง ${formatNumber(preview.skippedEmptyRows)}`
-                  : ''}
-              </p>
-            </div>
+                  : ''
+              }`}
+              icon={<FileSpreadsheet className="h-4 w-4" />}
+            />
 
-            <div className="rounded-lg border border-stone-200 bg-stone-50/60 p-3.5">
-              <p className="text-xs font-medium text-stone-500">
-                จำนวนขายสุทธิ (Net Units)
-              </p>
-              <p className="mt-1 text-xl font-semibold text-stone-900 tabular-nums">
-                {formatNumber(preview.summary.net_units_sold)} ชิ้น
-              </p>
-              <p className="mt-1 text-xs text-stone-600">
-                หักยอดยกเลิกแล้วและจำนวนที่ส่งคืน
-              </p>
-            </div>
+            <MetricCard
+              label="จำนวนขายสุทธิ (Net Units)"
+              value={`${formatNumber(preview.summary.net_units_sold)} ชิ้น`}
+              subtitle="หักยอดยกเลิกแล้วและจำนวนที่ส่งคืน"
+              icon={<PackageCheck className="h-4 w-4" />}
+              tone="accent"
+            />
 
-            <div className="rounded-lg border border-stone-200 bg-stone-50/60 p-3.5">
-              <p className="text-xs font-medium text-stone-500">ต้นทุนขายรวม (COGS)</p>
-              <p className="mt-1 text-xl font-semibold text-stone-900 tabular-nums">
-                ฿{formatCurrency(preview.summary.cogs)}
-              </p>
-              <p className="mt-1 text-xs text-stone-600 tabular-nums">
-                {preview.summary.unresolved_cost_lines > 0
+            <MetricCard
+              label="ต้นทุนขายรวม (COGS)"
+              value={`฿${formatCurrency(preview.summary.cogs)}`}
+              subtitle={
+                preview.summary.unresolved_cost_lines > 0
                   ? `ยังไม่ทราบต้นทุน ${formatNumber(preview.summary.unresolved_cost_lines)} รายการ`
-                  : 'คำนวณต้นทุนครบทุกรายการ'}
-              </p>
-            </div>
+                  : 'คำนวณต้นทุนครบทุกรายการ'
+              }
+              icon={<Wallet className="h-4 w-4" />}
+              tone={preview.summary.unresolved_cost_lines > 0 ? 'warning' : 'default'}
+            />
 
-            <div className="rounded-lg border border-stone-200 bg-stone-50/60 p-3.5">
-              <p className="text-xs font-medium text-stone-500">
-                ยอดขายประเมิน (Estimated Revenue)
-              </p>
-              <p className="mt-1 text-xl font-semibold text-stone-900 tabular-nums">
-                ฿{formatCurrency(preview.summary.estimated_revenue)}
-              </p>
-              <p className="mt-1 text-xs text-stone-600">
-                อ้างอิงจากราคาขายในแค็ตตาล็อก
-              </p>
-            </div>
+            <MetricCard
+              label="ยอดขายประเมิน (Estimated Revenue)"
+              value={`฿${formatCurrency(preview.summary.estimated_revenue)}`}
+              subtitle="อ้างอิงจากราคาขายในแค็ตตาล็อก"
+              icon={<TrendingUp className="h-4 w-4" />}
+            />
           </div>
 
           {/* Warnings */}
           {preview.warnings.length > 0 && (
-            <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-950">
-              <p className="font-medium text-amber-900">ข้อสังเกตจากไฟล์</p>
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-sm text-amber-950">
+              <p className="font-semibold text-amber-900">ข้อสังเกตจากไฟล์</p>
               <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs text-amber-900">
                 {preview.warnings.map((w, idx) => (
                   <li key={idx}>{w}</li>
@@ -649,160 +625,197 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
             </div>
           )}
 
-          {/* Needs Attention Preview Breakdown */}
-          <div className="mt-4 rounded-lg border border-stone-200 bg-stone-50/70 p-4">
+          {/* Needs Attention Preview Breakdown (v2: 2 orthogonal issue types only) */}
+          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/75 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-stone-800">
-                สรุปรายการที่จะเข้าคิวรอตรวจสอบ (Needs Attention)
-              </h3>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums ${
-                  preview.summary.attention_lines > 0
-                    ? 'bg-amber-100 text-amber-900'
-                    : 'bg-emerald-100 text-emerald-800'
-                }`}
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  สรุปรายการที่จะเข้าคิวรอตรวจสอบ (Needs Attention)
+                </h3>
+              </div>
+              <Badge
+                variant={preview.summary.attention_lines > 0 ? 'warning' : 'success'}
+                dot
               >
                 {preview.summary.attention_lines > 0
                   ? `รอตรวจสอบ ${formatNumber(preview.summary.attention_lines)} รายการ`
-                  : 'จับคู่สินค้าและสีครบทุกรายการ'}
-              </span>
+                  : 'จับคู่ SKU และต้นทุนครบทุกรายการ'}
+              </Badge>
             </div>
 
-            <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
-              <div className="rounded-md border border-stone-200 bg-white px-3 py-2.5">
-                <p className="text-xs text-stone-500">ไม่มีรหัสสินค้า (no_product_code)</p>
-                <p className="mt-0.5 text-lg font-semibold text-stone-900 tabular-nums">
-                  {formatNumber(preview.issueCounts.no_product_code)}
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div
+                className={`rounded-lg border px-4 py-3 ${
+                  preview.issueCounts.unmatched_sku > 0
+                    ? 'border-amber-200 bg-white'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-700">
+                    SKU ไม่ตรงมาตรฐาน
+                  </p>
+                  <Badge
+                    variant={preview.issueCounts.unmatched_sku > 0 ? 'warning' : 'neutral'}
+                  >
+                    unmatched_sku
+                  </Badge>
+                </div>
+                <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums">
+                  {formatNumber(preview.issueCounts.unmatched_sku)}
+                  <span className="ml-1.5 text-xs font-normal text-slate-500">รายการ</span>
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Seller SKU ยังไม่ตรงกับ Stock SKU หรือกฎ SKU Alias ที่จำไว้
                 </p>
               </div>
-              <div className="rounded-md border border-stone-200 bg-white px-3 py-2.5">
-                <p className="text-xs text-stone-500">
-                  ยังไม่ผูกสินค้า / ยังไม่ตั้งต้นทุน (missing_product_or_cost)
+
+              <div
+                className={`rounded-lg border px-4 py-3 ${
+                  preview.issueCounts.missing_cost > 0
+                    ? 'border-rose-200 bg-white'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-700">
+                    ยังไม่ตั้งต้นทุน
+                  </p>
+                  <Badge
+                    variant={preview.issueCounts.missing_cost > 0 ? 'danger' : 'neutral'}
+                  >
+                    missing_cost
+                  </Badge>
+                </div>
+                <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums">
+                  {formatNumber(preview.issueCounts.missing_cost)}
+                  <span className="ml-1.5 text-xs font-normal text-slate-500">รายการ</span>
                 </p>
-                <p className="mt-0.5 text-lg font-semibold text-stone-900 tabular-nums">
-                  {formatNumber(preview.issueCounts.missing_product_or_cost)}
-                </p>
-              </div>
-              <div className="rounded-md border border-stone-200 bg-white px-3 py-2.5">
-                <p className="text-xs text-stone-500">
-                  ยังไม่จับคู่สี (unmatched_color · ไม่บล็อก COGS)
-                </p>
-                <p className="mt-0.5 text-lg font-semibold text-stone-900 tabular-nums">
-                  {formatNumber(preview.issueCounts.unmatched_color)}
+                <p className="mt-1 text-xs text-slate-500">
+                  จับคู่ Stock SKU ได้แล้ว แต่สินค้าแม่ยังไม่ได้ระบุต้นทุนต่อตัว (Unit Cost)
                 </p>
               </div>
             </div>
 
             {totalPreviewIssues > 0 && (
-              <p className="mt-2.5 text-xs text-stone-600">
-                หมายเหตุ: คุณสามารถกดยืนยันนำเข้าได้ทันที แล้วค่อยไปจับคู่สินค้า/ตั้งต้นทุน/จับคู่สีในหน้า{' '}
-                <span className="font-medium text-stone-800">รายการรอตรวจสอบ</span>
+              <p className="mt-3 text-xs text-slate-600">
+                หมายเหตุ: คุณสามารถกดยืนยันนำเข้าได้ทันที แล้วค่อยไปจับคู่ Stock SKU หรือตั้งต้นทุนในหน้า{' '}
+                <span className="font-semibold text-slate-800">รายการรอตรวจสอบ</span>
               </p>
             )}
           </div>
-        </section>
+        </Card>
       )}
 
-      {/* Import Batch History Table */}
-      <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-xs">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <History className="h-5 w-5 text-stone-600" />
-            <h2 className="text-base font-semibold text-stone-900">
-              ประวัตินำเข้าข้อมูล (Import Batch History)
-            </h2>
-          </div>
-          <span className="text-xs text-stone-500 tabular-nums">
+      {/* Import Batch History */}
+      <Card
+        title="ประวัตินำเข้าข้อมูล (Import Batch History)"
+        subtitle="บันทึกชุดไฟล์ที่นำเข้าแล้ว สามารถย้อนกลับ (ลบชุดนำเข้า) ได้หากนำเข้าผิดไฟล์"
+        headerBadge={
+          <Badge variant="neutral">
             ทั้งหมด {formatNumber(batches.length)} ชุด
-          </span>
-        </div>
-
+          </Badge>
+        }
+        padding="none"
+      >
         {isLoadingBatches ? (
-          <div className="flex items-center justify-center gap-2 py-10 text-sm text-stone-500">
-            <Loader2 className="h-4 w-4 animate-spin" />
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             <span>กำลังโหลดประวัตินำเข้า...</span>
           </div>
         ) : batches.length === 0 ? (
-          <div className="mt-4 rounded-lg border border-dashed border-stone-200 py-10 text-center text-sm text-stone-500">
-            ยังไม่มีประวัตินำเข้าไฟล์คำสั่งซื้อ
+          <div className="p-5">
+            <EmptyState
+              icon={<History className="h-5 w-5" />}
+              title="ยังไม่มีประวัตินำเข้าไฟล์คำสั่งซื้อ"
+              description="เลือกช่องทาง Shopee หรือ TikTok ด้านบน แล้วเลือกไฟล์ .xlsx เพื่อเริ่มนำเข้าข้อมูลยอดขาย"
+            />
           </div>
         ) : (
-          <div className="mt-4 overflow-x-auto">
+          <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-stone-200 text-xs font-medium text-stone-500">
-                  <th className="py-2.5 pr-3">ID</th>
-                  <th className="px-3 py-2.5">ช่องทาง</th>
-                  <th className="px-3 py-2.5">งวด</th>
-                  <th className="px-3 py-2.5">ชื่อไฟล์</th>
-                  <th className="px-3 py-2.5">โหมดสต็อก</th>
-                  <th className="px-3 py-2.5 text-right">จำนวนแถว</th>
-                  <th className="px-3 py-2.5">เวลานำเข้า</th>
-                  <th className="py-2.5 pl-3 text-right">ย้อนกลับ / ลบ</th>
+                <tr>
+                  <th className="wb-th">ID</th>
+                  <th className="wb-th">ช่องทาง</th>
+                  <th className="wb-th">งวด</th>
+                  <th className="wb-th">ชื่อไฟล์</th>
+                  <th className="wb-th">โหมดสต็อก</th>
+                  <th className="wb-th text-right">จำนวนแถว</th>
+                  <th className="wb-th">เวลานำเข้า</th>
+                  <th className="wb-th text-right">ย้อนกลับ / ลบ</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-stone-100">
+              <tbody>
                 {batches.map((batch) => {
                   const isConfirming = confirmDeleteBatchId === batch.id;
                   const isDeleting = deletingBatchId === batch.id;
 
                   return (
-                    <tr key={batch.id} className="hover:bg-stone-50/70">
-                      <td className="py-3 pr-3 font-mono text-xs text-stone-500 tabular-nums">
+                    <tr key={batch.id} className="transition-colors hover:bg-slate-50/80">
+                      <td className="wb-td font-mono text-xs text-slate-500 tabular-nums">
                         #{batch.id}
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="wb-td">
                         <span
                           className={`inline-flex rounded-md px-2 py-0.5 text-xs font-medium ${
                             batch.channel === 'Shopee'
-                              ? 'bg-orange-50 text-orange-800'
-                              : 'bg-stone-900 text-white'
+                              ? 'bg-orange-50 text-orange-800 border border-orange-200/80'
+                              : 'bg-slate-900 text-white'
                           }`}
                         >
                           {batch.channel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 font-medium text-stone-800 tabular-nums">
+                      <td className="wb-td font-medium text-slate-800 tabular-nums">
                         {batch.period_label}
                       </td>
-                      <td className="max-w-[240px] truncate px-3 py-3 text-stone-700" title={batch.filename ?? undefined}>
+                      <td
+                        className="wb-td max-w-[260px] truncate text-slate-700"
+                        title={batch.filename ?? undefined}
+                      >
                         {batch.filename || '-'}
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="wb-td">
                         {batch.affects_stock === 1 ? (
-                          <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
+                          <Badge variant="success" dot>
                             ตัดสต็อก
-                          </span>
+                          </Badge>
                         ) : (
-                          <span className="inline-flex rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-medium text-stone-700">
+                          <Badge variant="neutral">
                             คำนวณต้นทุนอย่างเดียว
-                          </span>
+                          </Badge>
                         )}
                       </td>
-                      <td className="px-3 py-3 text-right font-medium text-stone-900 tabular-nums">
+                      <td className="wb-td text-right font-medium text-slate-900 tabular-nums">
                         {formatNumber(batch.row_count)}
                       </td>
-                      <td className="px-3 py-3 text-xs text-stone-600 tabular-nums">
+                      <td className="wb-td text-xs text-slate-600 tabular-nums">
                         {formatTimestamp(batch.imported_at)}
                       </td>
-                      <td className="py-3 pl-3 text-right">
+                      <td className="wb-td text-right">
                         {isConfirming ? (
                           <div className="inline-flex items-center gap-1.5">
-                            <span className="text-xs text-rose-700">ยืนยันลบ?</span>
+                            <span className="text-xs font-medium text-rose-700">
+                              ยืนยันลบ?
+                            </span>
                             <button
                               type="button"
                               disabled={isDeleting}
                               onClick={() => void handleConfirmRollback(batch)}
-                              className="inline-flex items-center gap-1 rounded bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
                             >
-                              {isDeleting && <Loader2 className="h-3 w-3 animate-spin" />}
+                              {isDeleting && (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              )}
                               <span>ยืนยัน</span>
                             </button>
                             <button
                               type="button"
                               disabled={isDeleting}
                               onClick={() => setConfirmDeleteBatchId(null)}
-                              className="rounded border border-stone-300 bg-white px-2 py-1 text-xs text-stone-700 hover:bg-stone-50"
+                              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                             >
                               ยกเลิก
                             </button>
@@ -811,9 +824,9 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteBatchId(batch.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>ลบชุดนี้</span>
                           </button>
                         )}
@@ -825,7 +838,7 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
             </table>
           </div>
         )}
-      </section>
+      </Card>
     </div>
   );
 }
