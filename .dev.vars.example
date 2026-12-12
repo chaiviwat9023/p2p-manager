@@ -1,0 +1,4 @@
+# Local development environment overrides for Cloudflare Workers / Vite dev.
+# Copy this file to `.dev.vars` (gitignored). Never commit `.dev.vars`.
+ENVIRONMENT=local
+DEV_AUTH_BYPASS_EMAIL=owner@example.com

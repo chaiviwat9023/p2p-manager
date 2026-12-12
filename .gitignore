@@ -12,5 +12,7 @@ src-tauri/target/
 *.db-shm
 *.zip
 
-# Environment files
+# Environment files & Wrangler local state
 .env*
+.dev.vars
+.wrangler/
