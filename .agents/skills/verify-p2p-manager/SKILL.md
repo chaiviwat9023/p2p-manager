@@ -1,122 +1,90 @@
 ---
 name: verify-p2p-manager
 description: >-
-  End-to-end verification runbook for P2P Manager (Tauri v2 + Rust sqlx SQLite + React 19 desktop app).
+  End-to-end verification runbook for P2P Manager (Cloudflare Workers + Hono + D1 + R2 + React 19 PWA).
   Use before claiming a feature, bug fix, migration, or UI change works; when running full verification
-  gates; or when diagnosing Tauri IPC, SQLite schema, or live desktop behavior.
+  gates; or when diagnosing Worker API, D1 schema, R2 images, or live browser/PWA behavior.
 ---
 
 # Verify P2P Manager
 
-P2P Manager is a local-first **Tauri v2 desktop app** (`src-tauri/` Rust `sqlx` SQLite backend + `src/` React 19 / Vite / Tailwind v4 frontend). All database, image, and `.zip` backup operations cross the Tauri IPC bridge (`window.__TAURI_INTERNALS__.invoke`).
+P2P Manager is a cloud-hosted **Progressive Web App (PWA)** running on **Cloudflare Workers (Hono API + Static Assets)**, **Cloudflare D1 (SQLite)**, and **Cloudflare R2 (private product photos)** with a **React 19 + Vite + Tailwind CSS v4** frontend.
 
-**Core verification rule:** Prove behavior against the real Tauri + Rust `sqlx` SQLite stack, not standalone Chrome at `http://localhost:1420`. In a standalone browser, `window.__TAURI_INTERNALS__.invoke` is `undefined` and `App.tsx` swallows bridge failures — masking real SQL, schema, migration, and IPC bugs. Use standalone `localhost:1420` only for static CSS/layout inspection, and label it layout-only.
+**Core verification rule:** Prove behavior against the real Cloudflare Worker + Miniflare D1/R2 stack (`npm run test:worker` and `npm run dev` via `@cloudflare/vite-plugin`), not mocked-only unit tests. Treat any visible error banner, console error, or failed `/api/*` network request during verification as a blocker.
 
-## Environment & Toolchain
+## Environment & Local State
 
-- **Rust toolchain (required in every subshell):**
-  ```bash
-  export PATH="$HOME/.cargo/bin:$PATH"
-  ```
-- **Dev server port:** `1420` (`vite.config.ts` sets `strictPort: true`; HMR uses `1421`).
-- **Live macOS app data dir:** `~/Library/Application Support/com.chaiviwat.p2p-manager/`
-  - Database: `p2p-manager.db` (WAL mode: `-wal`, `-shm`, `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 1`)
-  - Images: `images/` (served via Tauri `asset://` protocol)
+- **Runtime:** Node.js 24.x LTS (`npm ci` / `npm install`).
+- **Local auth bypass:** `.dev.vars` (copied from `.dev.vars.example`, gitignored) with `ENVIRONMENT=local` and `DEV_AUTH_BYPASS_EMAIL=owner@example.com`. Only honored on loopback (`localhost` / `127.0.0.1`).
+- **Local D1 & R2 persistence:** `.wrangler/state/v3/` (gitignored, managed by Wrangler/Miniflare).
+- **Local dev server:** `npm run dev` (Vite + `@cloudflare/vite-plugin`, default `http://localhost:5173`).
+- **Safety invariant:** Never run `wrangler deploy` or `--remote` D1/R2 commands during local verification unless explicitly requested by the user.
 - **Privacy invariant:** Never use real exports from `~/Downloads/p2p-sample/` or store buyer PII in fixtures, logs, or git.
 
-## 1. Doctor (Run First)
+## 1. Automated Verification Gates
 
-Run the read-only health check before launching or debugging:
-
-```bash
-bash .agents/skills/verify-p2p-manager/scripts/doctor.sh
-```
-
-It checks `cargo`, `node`, `npm`, `sqlite3`, port `1420` occupancy, running `p2p-manager` processes, and (if present) read-only `PRAGMA user_version` + `PRAGMA integrity_check` on the macOS SQLite DB. If port `1420` or `p2p-manager` is already running, do not launch a second instance against the same DB.
-
-## 2. Automated Verification Gates
-
-Run all four gates from the repo root. Every gate must exit `0` before live desktop verification:
+Run all four gates from `projects/p2p-manager/`. Every gate must exit `0` before live browser verification:
 
 ```bash
-export PATH="$HOME/.cargo/bin:$PATH"
 npm run typecheck
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml
+npx vitest run
+npm run test:worker
 npm run build
 ```
 
 What each gate proves:
-- `npm run typecheck` — strict TypeScript check across `src/core/`, `src/db/`, `src/services/`, `src/ui/`.
-- `npm test` (`vitest run`) — pure domain logic (`src/core/`), Shopee/TikTok `.xlsx` adapters, `node:sqlite` repo & service tests against `src-tauri/migrations/001_init.sql`, and React UI smoke test across all 6 Thai nav tabs (`src/ui/__tests__/appSmoke.test.tsx`).
-- `cargo test --manifest-path src-tauri/Cargo.toml` — real Rust `sqlx::SqlitePool` migrations, pragmas (`foreign_keys`, `WAL`), views (`v_stock_ledger`, `v_current_stock`), atomic `db_import_batch_tx` rollback/override preservation, `.zip` backup/restore + WAL cleanup, and path-traversal guards.
-- `npm run build` — production Vite bundle into `dist/` (required before `tauri build`).
+- `npm run typecheck` — strict TypeScript check across both `tsconfig.json` (frontend + `src/core/`) and `tsconfig.worker.json` (`worker/` + `exceljs`-free `src/core/` subpaths).
+- `npx vitest run` — pure domain logic (`src/core/`), Shopee/TikTok `.xlsx` adapters (zero-PII browser parsing), client services (`src/services/` — Safari JPEG fallback, 2,500-line cap, JSON export), and React UI smoke tests (`src/ui/__tests__/appSmoke.test.tsx` — all 6 tabs, `409 Conflict` banner, `opaqueredirect` session expiry, `useLiveRefresh`).
+- `npm run test:worker` — Worker + Miniflare D1/R2 integration tests (`vitest.worker.config.ts`, `worker/__tests__/api.test.ts`): auth (`401`/`403`/JWKS/CSRF/inactive user), Quick Multi-Color Add atomicity, `409 VERSION_CONFLICT`, `PATCH /api/products/:id` SKU cascade + cost-snapshot backfill, unique same-day `ยกมา` (`idx_unique_opening_balance`), single-batch atomic import + 2,500-line cap + batch delete, R2 upload/magic-byte/`304`/delete/orphan cleanup, and JSON export.
+- `npm run build` — production Vite + `@cloudflare/vite-plugin` bundle into `dist/` (verify `dist/client/manifest.webmanifest`, `dist/client/icons/icon-192.png`, `dist/client/icons/icon-512.png`, and zero `@tauri-apps/*` or Worker-side `exceljs` references).
 
-For Rust-only compile verification without running the GUI:
-```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo check --manifest-path src-tauri/Cargo.toml
-```
+## 2. Local D1/R2 Setup & Live Dev Launch
 
-## 3. Live Desktop Launch & Isolation
+Before driving the UI locally:
 
-**Isolation warning:** `src-tauri/src/lib.rs` resolves `app.path().app_data_dir()` directly with no env override. Launching `npm run tauri dev` opens the user's live macOS database (`~/Library/Application Support/com.chaiviwat.p2p-manager/p2p-manager.db`).
-
-Before any mutating live-app test:
-1. Confirm `doctor.sh` reports no running `p2p-manager` instance and port `1420` is free.
-2. Snapshot the live app data directory to a scratch folder outside the repo:
+1. Ensure `.dev.vars` exists:
+   ```bash
+   test -f .dev.vars || cp .dev.vars.example .dev.vars
+   ```
+2. Apply migrations and seed local dev users into local D1:
+   ```bash
+   npm run db:migrate:local
+   npx wrangler d1 execute p2p-manager-db --local --file=scripts/seed-dev-user.sql
+   ```
+3. Launch the local Worker + Vite dev server and wait until it listens:
    ```bash
    EVIDENCE_DIR="/tmp/p2p-verify-$(date +%Y%m%d-%H%M%S)"
    mkdir -p "$EVIDENCE_DIR"
-   APP_DATA="$HOME/Library/Application Support/com.chaiviwat.p2p-manager"
-   if [ -d "$APP_DATA" ]; then
-     cp -R "$APP_DATA" "$EVIDENCE_DIR/app_data_backup"
-   fi
+   npm run dev > "$EVIDENCE_DIR/vite-dev.log" 2>&1 &
+   DEV_PID=$!
    ```
-3. Launch the real desktop app and record its PID:
+4. **Readiness check:**
+   - `curl -s http://localhost:5173/api/me` returns HTTP `200` with `owner@example.com` (`active`).
+   - Opening `http://localhost:5173/` renders all 6 navigation views without console or network errors.
+
+## 3. Drive Features & Inspect Rendered UI
+
+Verify changed views at both **desktop (`1280×800`)** and **mobile (`390×844`)** viewports:
+- **Navigation & Auth:** `/api/me` user badge, responsive mobile drawer / quick tabs, and PWA manifest (`/manifest.webmanifest`).
+- **Catalog & Attributes:** Two-level Product/SKU CRUD, Quick Multi-Color Add, `409 VERSION_CONFLICT` handling, and R2 photo upload/display (`/api/images/skus/...`).
+- **Stock Ledger:** Opening Balance (`ยกมา`, same-day duplicate rejection), Stock In/Out (`รับเข้า`, `ปรับลด`), soft-voiding, actor display names, and mobile SKU cards.
+- **Marketplace Import:** Synthetic `.xlsx` browser parse (confirm Network payload contains only whitelisted `RawSaleLine[]` fields and zero buyer PII), `affects_stock` toggle, and batch deletion.
+- **Needs Attention & Aliases:** Resolve unmatched lines, Quick-Add Product + SKU + alias, and Re-resolve.
+- **Dashboard & Settings:** COGS / Net Units Sold / Estimated Revenue charts, active team list, and **Export Data (JSON)** (`GET /api/export/json`).
+
+You can inspect local D1 state directly after UI actions with:
+```bash
+npx wrangler d1 execute p2p-manager-db --local --command "SELECT * FROM v_current_stock LIMIT 20;"
+```
+
+Feature reference guides in `./features/` document Thai UI labels and domain assertions (note: where those guides mention SQLite queries, run them via `npx wrangler d1 execute p2p-manager-db --local --command "..."`).
+
+## 4. Evidence & Cleanup
+
+1. Store logs, command outputs, and screenshots in `$EVIDENCE_DIR` (outside the git repo).
+2. Stop only the dev server process you started:
    ```bash
-   export PATH="$HOME/.cargo/bin:$PATH"
-   npm run tauri dev > "$EVIDENCE_DIR/tauri-dev.log" 2>&1 &
-   TAURI_PID=$!
+   kill "$DEV_PID" 2>/dev/null || true
    ```
-4. **Readiness check:** Wait until all three are true:
-   - `tauri-dev.log` shows Vite listening on `http://localhost:1420/` and Cargo `Running target/debug/p2p-manager`.
-   - `p2p-manager.db` exists and `sqlite3 -readonly "$APP_DATA/p2p-manager.db" "PRAGMA user_version;"` returns `1`.
-   - The native `P2P Manager` window renders all 6 sidebar items (default page: `ภาพรวมยอดขายและต้นทุน`).
-
-## 4. Drive Features (Feature Map)
-
-Exercise the real user path in the native window and verify SQLite side effects after each action. Consult the feature map for exact Thai labels, flows, and SQL verification queries:
-
-- Feature index: [features/README.md](./features/README.md)
-- Products, Stock SKUs, Patterns & Colors: [features/catalog-and-attributes.md](./features/catalog-and-attributes.md)
-- Opening Balance (`ยกมา`), Movements & Voiding: [features/stock-ledger.md](./features/stock-ledger.md)
-- Shopee / TikTok `.xlsx` Sales Import: [features/sales-import.md](./features/sales-import.md)
-- Needs Attention Queue & SKU Aliases: [features/needs-attention-and-aliases.md](./features/needs-attention-and-aliases.md)
-- Dashboard Analytics, Batch Rollback & `.zip` Backup/Restore: [features/dashboard-and-backup.md](./features/dashboard-and-backup.md)
-
-## 5. Evidence Standards
-
-Store proof artifacts in `$EVIDENCE_DIR` (outside the git repo so cleanup never touches them and `git status` stays clean):
-- **Automated gates:** save pass/fail summaries and test counts (`vitest`, `cargo test`, `tsc`, `vite build`).
-- **Real side effects:** run read-only `sqlite3` queries against `$APP_DATA/p2p-manager.db` (e.g., `v_current_stock`, `stock_movements`, `sale_lines`, `import_batches`, `sku_aliases`) to confirm DB state matches what the UI displays.
-- **UI/visual changes:** capture screenshots of the live native Tauri window (`screencapture` or user-confirmed inspection) showing both the action and resulting state.
-- **Unverified gaps:** if a change could not be driven in a live GUI window (e.g., headless shell session), explicitly report which checks ran via `cargo test` / `vitest` and which live GUI checks remain unverified.
-
-## 6. Cleanup
-
-Run after every verification run — including failed ones:
-
-1. Stop only the process tree you started (never `killall` unrelated processes):
-   ```bash
-   kill "$TAURI_PID" 2>/dev/null || true
-   ```
-   Verify port `1420` is released (`lsof -i :1420`).
-2. If you mutated the live macOS DB during verification, restore the backup snapshot only after the `p2p-manager` process has fully exited:
-   ```bash
-   if [ -d "$EVIDENCE_DIR/app_data_backup" ]; then
-     rm -rf "$APP_DATA"
-     cp -R "$EVIDENCE_DIR/app_data_backup" "$APP_DATA"
-   fi
-   ```
-3. Confirm `git status` is clean of verification scratch files and that proof artifacts remain intact in `$EVIDENCE_DIR`.
+3. Confirm `git status` is clean of verification scratch files (`.dev.vars` and `.wrangler/` remain gitignored).
+4. Report exact commands run, pass/fail counts, and any checks that could not be executed in the current session.
