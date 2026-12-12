@@ -34,6 +34,14 @@ Write all code, comments, documentation, and commit messages in **English** (pre
 - Before claiming any feature, bug fix, migration, or UI change works, follow [`.agents/skills/verify-p2p-manager/SKILL.md`](.agents/skills/verify-p2p-manager/SKILL.md).
 - Run all automated gates (`npm run typecheck`, `npx vitest run`, `npm run test:worker`, `npm run build`) and verify live behavior against `npm run dev` (Cloudflare Vite plugin with local Miniflare D1/R2 + `.dev.vars`) at both desktop and mobile viewports. Treat any visible error banner or console/network error during verification as a blocker.
 
+## Cloudflare Deployment
+
+- Use Wrangler (`npx wrangler` / `npm run ...`) for Workers builds, deployments, and D1 migrations (this project uses `wrangler.jsonc` + `@cloudflare/vite-plugin`). Use the `cf` CLI for Cloudflare Account/Zone API tasks outside Wrangler.
+- Always run `npm run build` and `npx wrangler deploy --dry-run` before any production deployment.
+- Never run `wrangler login` or `cf auth login`. Run all authenticated Cloudflare commands through Automic Vault:
+  `av inject +CLOUDFLARE_API_TOKEN -- <command>` (e.g., `av inject +CLOUDFLARE_API_TOKEN -- npm run deploy`).
+- Obtain explicit owner approval (L3) before executing remote Cloudflare writes (`d1 create`, `r2 bucket create`, `db:migrate:remote`, or `deploy`).
+
 ## Privacy & Data Handling Invariant
 
 - **Zero buyer PII (enforced in code, not UI banners):** Marketplace adapters (`src/core/adapters/`) run strictly in the browser, read only whitelisted order/product columns, and discard all other columns before any HTTP request is sent. Never transmit, store in D1, or render in the UI any buyer names, phone numbers, or shipping addresses.

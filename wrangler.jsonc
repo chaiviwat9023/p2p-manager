@@ -5,10 +5,9 @@
   "compatibility_date": "2026-08-15",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
-  // Replace with your Cloudflare custom domain before production deploy
   "routes": [
     {
-      "pattern": "p2p.example.com",
+      "pattern": "p2p.chaiviwat.xyz",
       "custom_domain": true
     }
   ],
@@ -22,8 +21,7 @@
     {
       "binding": "DB",
       "database_name": "p2p-manager-db",
-      // Replace with the real D1 database_id created via `wrangler d1 create p2p-manager-db`
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "accacf55-fa5e-45d8-811b-d9dc624f3795",
       "migrations_dir": "migrations"
     }
   ],
@@ -35,8 +33,7 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
-    // Replace with your Cloudflare Access team domain and Application Audience (AUD) tag
-    "CF_ACCESS_TEAM_DOMAIN": "https://your-team.cloudflareaccess.com",
-    "CF_ACCESS_AUD": "replace-with-cloudflare-access-aud-tag"
+    "CF_ACCESS_TEAM_DOMAIN": "https://tight-darkness-9780.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "45f098dfb687496488aa8f4b54ebeaee633c096ff64595e23d204b8bf7fb337c"
   }
 }
