@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 export interface PageHeaderProps {
   title: string;
   subtitle?: string;
-  eyebrow?: string;
   badge?: ReactNode;
   actions?: ReactNode;
   tabs?: ReactNode;
@@ -11,35 +10,31 @@ export interface PageHeaderProps {
 }
 
 /**
- * Consistent page-level header bar with title, optional eyebrow/subtitle, right-aligned toolbar actions,
- * and optional inline sub-tab bar.
+ * Clean page-level header bar with Thai title, optional subtitle, right-aligned actions,
+ * and optional inline sub-tab bar (no decorative uppercase eyebrows).
  */
 export function PageHeader({
   title,
   subtitle,
-  eyebrow,
   badge,
   actions,
   tabs,
   className = '',
 }: PageHeaderProps) {
   return (
-    <header className={`border-b border-slate-200/90 pb-4 ${className}`}>
+    <header className={`border-b border-slate-200/80 pb-4 ${className}`}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          {eyebrow && (
-            <p className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
-              {eyebrow}
-            </p>
-          )}
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-[22px] font-semibold tracking-tight text-slate-900 leading-tight">
+            <h1 className="text-xl font-semibold tracking-[-0.02em] text-slate-950 leading-tight">
               {title}
             </h1>
             {badge}
           </div>
           {subtitle && (
-            <p className="mt-1 text-sm text-slate-600 leading-relaxed">{subtitle}</p>
+            <p className="mt-1 text-sm text-slate-500 leading-relaxed max-w-[70ch]">
+              {subtitle}
+            </p>
           )}
         </div>
         {actions && (

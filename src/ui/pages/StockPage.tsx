@@ -624,9 +624,8 @@ export function StockPage({ onDataChanged }: StockPageProps) {
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow="คลังสินค้าและบัญชีสต็อก (Append-Only Ledger)"
         title="สต็อกและความเคลื่อนไหว"
-        subtitle="ติดตามยอดคงเหลือรายสี (Current Stock) คำนวณจากยอดนับจริง (ยกมา) ล่าสุด + ความเคลื่อนไหว + ยอดขายที่กระทบสต็อก"
+        subtitle="ติดตามยอดคงเหลือรายสี คำนวณจากยอดนับจริงล่าสุด ความเคลื่อนไหว และยอดขายที่ตัดสต็อก"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button

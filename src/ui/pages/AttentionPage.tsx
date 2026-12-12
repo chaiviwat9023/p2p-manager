@@ -43,7 +43,6 @@ import {
   listNeedsAttentionLines,
   listSkuAliases,
   quickAddProductSkuAndResolve,
-  reResolveAllUnresolvedLines,
   updateProductCostAndResolve,
   type AssignLineToStockSkuInput,
   type QuickAddProductSkuInput,
@@ -1088,7 +1087,6 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
   const [colors, setColors] = useState<string[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
-  const [isReResolving, setIsReResolving] = useState(false);
   const [confirmDeleteAliasId, setConfirmDeleteAliasId] = useState<number | null>(null);
   const [deletingAliasId, setDeletingAliasId] = useState<number | null>(null);
   const [openQuickAddIds, setOpenQuickAddIds] = useState<Set<number>>(() => new Set());
@@ -1166,7 +1164,6 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
     onRefresh: handleSilentRefresh,
     isPaused:
       openQuickAddIds.size > 0 ||
-      isReResolving ||
       confirmDeleteAliasId !== null ||
       deletingAliasId !== null ||
       conflictBanner !== null,
@@ -1221,30 +1218,6 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
       return hay.includes(q);
     });
   }, [aliasSearchQuery, aliases, skuById]);
-
-  const handleManualReResolve = async () => {
-    setIsReResolving(true);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const result = await reResolveAllUnresolvedLines();
-      await loadAll();
-      onResolved?.();
-      if (result.skuUpdatedCount > 0 || result.costSyncedCount > 0) {
-        setStatusMsg(formatRematchSummary('จับคู่รายการที่รอตรวจสอบใหม่แล้ว', result));
-      } else {
-        setStatusMsg('ตรวจสอบแล้ว ไม่พบรายการที่สามารถจับคู่อัตโนมัติเพิ่มได้ในขณะนี้');
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? `ไม่สามารถจับคู่ใหม่ได้: ${err.message}`
-          : 'ไม่สามารถจับคู่ใหม่ได้',
-      );
-    } finally {
-      setIsReResolving(false);
-    }
-  };
 
   const handleReloadLatest = async () => {
     setConflictBanner(null);
@@ -1355,29 +1328,14 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow="Exception Queue & Mapping Rules"
-        title="รายการรอตรวจสอบ (Needs Attention)"
-        subtitle="จับคู่ Seller SKU ที่ไม่ตรงมาตรฐานเข้ากับ Stock SKU ตั้งต้นทุนสินค้า และจัดการกฎ SKU Alias ที่ระบบจำไว้"
+        title="รายการรอตรวจสอบ"
+        subtitle="จับคู่รหัสสินค้าจากช่องทางขาย ตั้งต้นทุนสินค้า และจัดการกฎจับคู่ SKU ที่ระบบจำไว้"
         badge={
           <Badge variant={lines.length > 0 ? 'warning' : 'success'} dot>
             {lines.length > 0
               ? `รอตรวจสอบ ${formatNumber(lines.length)} รายการ`
               : 'ไม่มีรายการค้าง'}
           </Badge>
-        }
-        actions={
-          <button
-            type="button"
-            disabled={isReResolving || isLoading}
-            onClick={() => void handleManualReResolve()}
-            className="wb-btn-secondary"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${isReResolving ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            <span>จับคู่ใหม่อัตโนมัติ</span>
-          </button>
         }
         tabs={
           <SegmentedControl<AttentionTopTab>
@@ -1392,7 +1350,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
               },
               {
                 value: 'aliases',
-                label: 'กฎ SKU Alias ที่จำไว้',
+                label: 'กฎจับคู่ SKU ที่จำไว้',
                 count: aliases.length,
               },
             ]}
@@ -1410,7 +1368,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
             <div>
               <p className="font-semibold text-amber-950">
-                พบการแก้ไขพร้อมกัน (Version Conflict)
+                พบการแก้ไขพร้อมกัน
               </p>
               <p className="mt-0.5 text-xs text-amber-900">
                 รายการนี้ถูกแก้ไขโดย{' '}
@@ -1428,7 +1386,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-amber-700"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Reload Latest</span>
+              <span>โหลดข้อมูลล่าสุด</span>
             </button>
             <button
               type="button"
@@ -1662,8 +1620,8 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
       {/* SUB-TAB 2: SAVED SKU ALIASES */}
       {topTab === 'aliases' && (
         <Card
-          title="กฎ SKU Alias ที่จำไว้ (Saved SKU Aliases)"
-          subtitle="กฎเหล่านี้จะถูกใช้จับคู่ Seller SKU หรือชื่อสินค้าแบบตรงตัวเข้ากับ Stock SKU อัตโนมัติทุกครั้งที่นำเข้าไฟล์"
+          title="กฎจับคู่ SKU ที่จำไว้"
+          subtitle="กฎเหล่านี้จะถูกใช้จับคู่รหัสหรือชื่อสินค้าจากไฟล์ขายเข้ากับ SKU ในระบบอัตโนมัติทุกครั้งที่นำเข้า"
           headerBadge={
             <Badge variant="neutral">
               ทั้งหมด {formatNumber(aliases.length)} กฎ
@@ -1712,10 +1670,10 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr>
-                    <th className="wb-th">Stock SKU เป้าหมาย</th>
+                    <th className="wb-th">SKU เป้าหมาย</th>
                     <th className="wb-th">ช่องทาง</th>
                     <th className="wb-th">ประเภทการจับคู่</th>
-                    <th className="wb-th">ค่าที่จับคู่ (Normalized Raw Value)</th>
+                    <th className="wb-th">ค่าที่จับคู่</th>
                     <th className="wb-th text-right">จัดการ</th>
                   </tr>
                 </thead>

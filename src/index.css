@@ -4,19 +4,19 @@
   --font-sans: 'IBM Plex Sans Thai', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Monaco, Consolas, monospace;
 
-  --color-wb-canvas: #F8FAFC;
+  --color-wb-canvas: #F7F8FA;
   --color-wb-surface: #FFFFFF;
   --color-wb-muted: #F1F5F9;
   --color-wb-border: #E2E8F0;
   --color-wb-primary: #1E293B;
   --color-wb-secondary: #475569;
-  --color-wb-accent: #059669;
-  --color-wb-accent-strong: #047857;
+  --color-wb-accent: #0D9488;
+  --color-wb-accent-strong: #0F766E;
 }
 
 :root {
-  /* Modern Operations Workbench — Surface & Neutral Hierarchy */
-  --wb-bg: #F8FAFC;
+  /* P2P Manager — Light Rail & Soft Neutral Surface Hierarchy */
+  --wb-bg: #F7F8FA;
   --wb-surface: #FFFFFF;
   --wb-surface-subtle: #F1F5F9;
   --wb-border: #E2E8F0;
@@ -31,22 +31,22 @@
   --wb-primary: #1E293B;
   --wb-primary-hover: #0F172A;
   --wb-on-primary: #FFFFFF;
-  --wb-accent: #059669;
-  --wb-accent-strong: #047857;
-  --wb-accent-soft: #ECFDF5;
+  --wb-accent: #0D9488;
+  --wb-accent-strong: #0F766E;
+  --wb-accent-soft: #F0FDFA;
   --wb-warning: #D97706;
   --wb-warning-soft: #FFFBEB;
   --wb-danger: #DC2626;
   --wb-danger-soft: #FEF2F2;
   --wb-info: #0284C7;
   --wb-info-soft: #F0F9FF;
-  --wb-ring: #334155;
+  --wb-ring: #0D9488;
 
-  /* Chart Palette (Accessible Industrial Slate + Stock Green) */
-  --wb-chart-cogs: #334155;
-  --wb-chart-revenue: #059669;
-  --wb-chart-units: #0284C7;
-  --wb-chart-amber: #D97706;
+  /* Chart Palette (Slate COGS + Teal Revenue) */
+  --wb-chart-cogs: #1E293B;
+  --wb-chart-revenue: #0D9488;
+  --wb-chart-units: #0D9488;
+  --wb-chart-amber: #EA580C;
   --wb-chart-rose: #E11D48;
   --wb-chart-grid: #E2E8F0;
 
@@ -154,6 +154,13 @@
 
   .wb-btn-primary:hover:not(:disabled) {
     background-color: var(--wb-primary-hover);
+  }
+
+  .wb-btn-primary:active:not(:disabled),
+  .wb-btn-accent:active:not(:disabled),
+  .wb-btn-secondary:active:not(:disabled),
+  .wb-btn-danger:active:not(:disabled) {
+    transform: scale(0.98);
   }
 
   .wb-btn-primary:disabled {

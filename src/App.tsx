@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   BarChart3,
   Boxes,
-  CheckCircle2,
   FileSpreadsheet,
   Menu,
   Package,
@@ -40,13 +39,7 @@ interface NavItem {
   key: NavKey;
   label: string;
   shortLabel: string;
-  sublabel: string;
   icon: typeof BarChart3;
-}
-
-interface NavGroup {
-  title: string;
-  items: NavItem[];
 }
 
 type AuthState =
@@ -55,74 +48,55 @@ type AuthState =
   | { kind: 'forbidden'; message: string }
   | { kind: 'error'; message: string };
 
-const NAV_GROUPS: NavGroup[] = [
+const NAV_ITEMS: readonly NavItem[] = [
   {
-    title: 'ภาพรวมและคลังสินค้า',
-    items: [
-      {
-        key: 'dashboard',
-        label: 'ภาพรวมยอดขายและต้นทุน',
-        shortLabel: 'ภาพรวม',
-        sublabel: 'COGS & Analytics',
-        icon: BarChart3,
-      },
-      {
-        key: 'catalog',
-        label: 'รายการสินค้า',
-        shortLabel: 'สินค้า',
-        sublabel: 'Catalog & Attributes',
-        icon: Package,
-      },
-      {
-        key: 'stock',
-        label: 'สต็อกสินค้า',
-        shortLabel: 'สต็อก',
-        sublabel: 'Stock & Ledger',
-        icon: Boxes,
-      },
-    ],
+    key: 'dashboard',
+    label: 'ภาพรวมยอดขายและต้นทุน',
+    shortLabel: 'ภาพรวม',
+    icon: BarChart3,
   },
   {
-    title: 'นำเข้าและตรวจสอบ',
-    items: [
-      {
-        key: 'import',
-        label: 'นำเข้าไฟล์ขาย',
-        shortLabel: 'นำเข้า',
-        sublabel: 'Shopee / TikTok (.xlsx)',
-        icon: FileSpreadsheet,
-      },
-      {
-        key: 'attention',
-        label: 'รายการรอตรวจสอบ',
-        shortLabel: 'รอตรวจ',
-        sublabel: 'Needs Attention & Aliases',
-        icon: AlertTriangle,
-      },
-    ],
+    key: 'catalog',
+    label: 'รายการสินค้า',
+    shortLabel: 'สินค้า',
+    icon: Package,
   },
   {
-    title: 'ระบบ',
-    items: [
-      {
-        key: 'settings',
-        label: 'ตั้งค่าและสำรองข้อมูล',
-        shortLabel: 'ตั้งค่า',
-        sublabel: 'Export (JSON) & Team',
-        icon: Settings,
-      },
-    ],
+    key: 'stock',
+    label: 'สต็อกสินค้า',
+    shortLabel: 'สต็อก',
+    icon: Boxes,
+  },
+  {
+    key: 'import',
+    label: 'นำเข้าไฟล์ขาย',
+    shortLabel: 'นำเข้า',
+    icon: FileSpreadsheet,
+  },
+  {
+    key: 'attention',
+    label: 'รายการรอตรวจสอบ',
+    shortLabel: 'รอตรวจ',
+    icon: AlertTriangle,
+  },
+  {
+    key: 'settings',
+    label: 'ตั้งค่าและสำรองข้อมูล',
+    shortLabel: 'ตั้งค่า',
+    icon: Settings,
   },
 ];
 
 const MOBILE_QUICK_TABS: readonly NavItem[] = [
-  NAV_GROUPS[0].items[0], // dashboard
-  NAV_GROUPS[0].items[2], // stock
-  NAV_GROUPS[0].items[1], // catalog
-  NAV_GROUPS[1].items[1], // attention
+  NAV_ITEMS[0], // dashboard
+  NAV_ITEMS[2], // stock
+  NAV_ITEMS[1], // catalog
+  NAV_ITEMS[4], // attention
 ];
 
-const ALL_NAV_ITEMS: readonly NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+function formatRoleLabel(role: AuthUser['role']): string {
+  return role === 'owner' ? 'เจ้าของร้าน' : 'พนักงาน';
+}
 
 export function App() {
   const [activePage, setActivePage] = useState<NavKey>('dashboard');
@@ -215,21 +189,19 @@ export function App() {
   }, []);
 
   const activeNavItem =
-    ALL_NAV_ITEMS.find((item) => item.key === activePage) ?? ALL_NAV_ITEMS[0];
+    NAV_ITEMS.find((item) => item.key === activePage) ?? NAV_ITEMS[0];
 
   const renderSessionExpiredBanner = () =>
     sessionExpiredMessage ? (
       <div
         role="alert"
-        className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 shadow-xs"
+        className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 shadow-2xs"
       >
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-sm">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div>
-              <span className="font-semibold">
-                เซสชันหมดอายุ (Session Expired):{' '}
-              </span>
+              <span className="font-semibold">เซสชันหมดอายุ: </span>
               <span className="text-amber-900">
                 กรุณาโหลดหน้านี้ใหม่เพื่อเข้าสู่ระบบอีกครั้ง
               </span>
@@ -241,7 +213,7 @@ export function App() {
             className="wb-btn-primary shrink-0 px-3 py-1.5 text-xs"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Reload / Sign In Again
+            โหลดหน้าใหม่เพื่อเข้าสู่ระบบ
           </button>
         </div>
       </div>
@@ -253,10 +225,10 @@ export function App() {
         {renderSessionExpiredBanner()}
         <div className="flex flex-1 items-center justify-center p-6">
           <div className="flex flex-col items-center gap-3 text-center">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--wb-primary)] text-sm font-bold tracking-tight text-white shadow-sm">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-teal-700 text-sm font-bold tracking-tight text-white shadow-xs">
               P2P
             </div>
-            <div className="text-sm font-medium text-slate-700">
+            <div className="text-sm font-medium text-slate-600">
               กำลังตรวจสอบสิทธิ์การเข้าใช้งาน...
             </div>
           </div>
@@ -270,16 +242,16 @@ export function App() {
       <div className="flex min-h-screen flex-col bg-[var(--wb-bg)] text-[var(--wb-text)]">
         {renderSessionExpiredBanner()}
         <div className="flex flex-1 items-center justify-center p-6">
-          <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm">
+          <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-xs">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-600">
               <ShieldAlert className="h-6 w-6" />
             </div>
-            <h1 className="mt-4 text-lg font-semibold text-slate-900">
-              ไม่มีสิทธิ์เข้าใช้งาน (Access Denied)
+            <h1 className="mt-4 text-lg font-semibold text-slate-950">
+              ไม่มีสิทธิ์เข้าใช้งาน
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
               บัญชีของคุณยังไม่ได้รับการเปิดใช้งานในระบบ P2P Manager
-              หรือถูกปิดการใช้งานแล้ว กรุณาติดต่อเจ้าของร้านเพื่อเปิดสิทธิ์ในระบบ
+              หรือถูกปิดการใช้งานแล้ว กรุณาติดต่อเจ้าของร้านเพื่อเปิดสิทธิ์
             </p>
             {authState.message && (
               <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
@@ -307,13 +279,13 @@ export function App() {
       <div className="flex min-h-screen flex-col bg-[var(--wb-bg)] text-[var(--wb-text)]">
         {renderSessionExpiredBanner()}
         <div className="flex flex-1 items-center justify-center p-6">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-50 text-amber-600">
               <AlertTriangle className="h-6 w-6" />
             </div>
-            <h1 className="mt-4 text-lg font-semibold text-slate-900">
+            <h1 className="mt-4 text-lg font-semibold text-slate-950">
               {sessionExpiredMessage
-                ? 'เซสชันหมดอายุ (Session Expired)'
+                ? 'เซสชันหมดอายุ'
                 : 'ไม่สามารถเชื่อมต่อระบบได้'}
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
@@ -327,7 +299,7 @@ export function App() {
                   className="wb-btn-primary"
                 >
                   <RefreshCw className="h-4 w-4" />
-                  Reload / Sign In Again
+                  โหลดหน้าใหม่เพื่อเข้าสู่ระบบ
                 </button>
               ) : (
                 <button
@@ -348,124 +320,60 @@ export function App() {
 
   const currentUser = authState.user;
 
-  const renderNavGroups = () => (
-    <div className="space-y-5">
-      {NAV_GROUPS.map((group) => (
-        <div key={group.title}>
-          <div className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-[var(--wb-text-muted)]">
-            {group.title}
-          </div>
-          <div className="space-y-0.5">
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const isActive = activePage === item.key;
-              const showAttentionBadge =
-                item.key === 'attention' && attentionCount > 0;
+  const renderNavItems = () => (
+    <div className="space-y-1">
+      {NAV_ITEMS.map((item) => {
+        const Icon = item.icon;
+        const isActive = activePage === item.key;
+        const showAttentionBadge =
+          item.key === 'attention' && attentionCount > 0;
 
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => handleSelectPage(item.key)}
-                  className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                    isActive
-                      ? 'bg-[var(--wb-primary)] text-white shadow-xs'
-                      : 'text-slate-700 hover:bg-slate-100/90 hover:text-slate-900'
-                  }`}
-                >
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-[var(--wb-accent)]"
-                    />
-                  )}
-                  <Icon
-                    className={`h-4 w-4 shrink-0 transition-colors ${
-                      isActive
-                        ? 'text-emerald-300'
-                        : item.key === 'attention' && attentionCount > 0
-                          ? 'text-amber-600'
-                          : 'text-slate-400 group-hover:text-slate-600'
-                    }`}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-medium leading-snug">
-                      {item.label}
-                    </div>
-                    <div
-                      className={`truncate text-[10px] leading-tight ${
-                        isActive ? 'text-slate-300' : 'text-slate-400'
-                      }`}
-                    >
-                      {item.sublabel}
-                    </div>
-                  </div>
-                  {showAttentionBadge && (
-                    <span
-                      className={`tabular-nums inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
-                        isActive
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-amber-100 text-amber-800 ring-1 ring-inset ring-amber-300'
-                      }`}
-                    >
-                      {attentionCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ))}
+        return (
+          <button
+            key={item.key}
+            type="button"
+            aria-current={isActive ? 'page' : undefined}
+            onClick={() => handleSelectPage(item.key)}
+            className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium transition-all duration-150 ease-out active:scale-[0.98] ${
+              isActive
+                ? 'bg-teal-50 text-teal-900'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-950'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Icon
+                className={`h-4 w-4 shrink-0 transition-colors ${
+                  isActive
+                    ? 'text-teal-700'
+                    : showAttentionBadge
+                      ? 'text-amber-600'
+                      : 'text-slate-400'
+                }`}
+              />
+              <span className="truncate">{item.label}</span>
+            </span>
+            {showAttentionBadge && (
+              <span className="tabular-nums inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800">
+                {attentionCount}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 
-  const renderUserAndAttentionFooter = () => (
-    <div className="space-y-2 border-t border-[var(--wb-border)] p-3 text-xs">
-      {/* Active User Badge */}
-      <div
-        className="flex items-center gap-2.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-2"
-        title={`${currentUser.display_name} (${currentUser.email})`}
-      >
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-200/90 text-slate-700">
-          <User className="h-3.5 w-3.5" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-semibold text-slate-900">
-            {currentUser.display_name}
-          </div>
-          <div className="truncate text-[10px] text-slate-500">
-            {currentUser.role === 'owner' ? 'Owner' : 'Staff'} ·{' '}
-            {currentUser.email}
-          </div>
-        </div>
+  const renderUserFooter = () => (
+    <div
+      className="border-t border-slate-100 px-4 py-3"
+      title={`${currentUser.display_name} (${currentUser.email})`}
+    >
+      <div className="truncate text-xs font-medium text-slate-900">
+        {currentUser.display_name}
       </div>
-
-      {/* Live Attention Status */}
-      {attentionCount > 0 ? (
-        <button
-          type="button"
-          onClick={() => handleSelectPage('attention')}
-          className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-left text-amber-900 transition-colors hover:bg-amber-100"
-        >
-          <span className="flex items-center gap-1.5 font-medium">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-            รอตรวจสอบ
-          </span>
-          <span className="tabular-nums rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
-            {attentionCount} รายการ
-          </span>
-        </button>
-      ) : (
-        <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-slate-600">
-          <span className="flex items-center gap-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-            สถานะการจับคู่
-          </span>
-          <span className="font-semibold text-emerald-700">ครบถ้วน</span>
-        </div>
-      )}
+      <div className="truncate text-[11px] text-slate-500">
+        {formatRoleLabel(currentUser.role)}
+      </div>
     </div>
   );
 
@@ -474,28 +382,23 @@ export function App() {
       {renderSessionExpiredBanner()}
 
       {/* Mobile Top Header (< md) */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[var(--wb-surface)] px-3 py-2.5 md:hidden">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-3.5 md:hidden">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="เปิดเมนูนำทาง"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-100"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-700 transition hover:bg-slate-100"
           >
             <Menu className="h-5 w-5" />
           </button>
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--wb-primary)] text-[11px] font-bold tracking-tight text-white">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-teal-700 text-[11px] font-bold tracking-tight text-white">
               P2P
             </div>
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold leading-tight text-[var(--wb-text)]">
-                {activeNavItem.label}
-              </div>
-              <div className="truncate text-[10px] leading-tight text-[var(--wb-text-muted)]">
-                P2P Manager
-              </div>
-            </div>
+            <span className="truncate text-sm font-semibold text-slate-950">
+              {activeNavItem.shortLabel}
+            </span>
           </div>
         </div>
 
@@ -517,23 +420,18 @@ export function App() {
           aria-label="เมนูนำทาง"
         >
           <div
-            className="fixed inset-0 bg-slate-900/45 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-slate-950/35 backdrop-blur-[1px]"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col bg-[var(--wb-surface)] shadow-xl">
-            <div className="flex items-center justify-between border-b border-[var(--wb-border)] px-4 py-3.5">
+          <aside className="relative z-10 flex h-full w-64 max-w-[85vw] flex-col bg-white shadow-xl">
+            <div className="flex h-14 items-center justify-between border-b border-slate-100 px-4">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--wb-primary)] text-xs font-bold tracking-tight text-white">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-teal-700 text-xs font-bold tracking-tight text-white">
                   P2P
                 </div>
-                <div>
-                  <div className="text-sm font-semibold text-[var(--wb-text)]">
-                    P2P Manager
-                  </div>
-                  <div className="text-[11px] text-[var(--wb-text-muted)]">
-                    ระบบต้นทุนและสต็อกเสื้อผ้า
-                  </div>
-                </div>
+                <span className="text-sm font-semibold text-slate-950">
+                  P2P Manager
+                </span>
               </div>
               <button
                 type="button"
@@ -549,50 +447,44 @@ export function App() {
               className="flex-1 overflow-y-auto px-3 py-4"
               aria-label="Mobile navigation"
             >
-              {renderNavGroups()}
+              {renderNavItems()}
             </nav>
 
-            {renderUserAndAttentionFooter()}
+            {renderUserFooter()}
           </aside>
         </div>
       )}
 
       {/* Main Content Shell */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Desktop Sidebar (>= md) */}
-        <aside className="hidden w-64 shrink-0 flex-col border-r border-[var(--wb-border)] bg-[var(--wb-surface)] md:flex">
-          {/* Brand Header */}
-          <div className="border-b border-[var(--wb-border)] px-4 py-3.5">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--wb-primary)] text-xs font-bold tracking-tight text-white shadow-xs">
-                P2P
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-sm font-semibold tracking-tight text-[var(--wb-text)]">
-                  P2P Manager
-                </div>
-                <div className="truncate text-[11px] text-[var(--wb-text-muted)]">
-                  ระบบต้นทุนและสต็อกเสื้อผ้า
-                </div>
-              </div>
+        {/* Desktop Light Rail (>= md) */}
+        <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-200/80 bg-white md:flex">
+          <div className="flex h-15 items-center gap-2.5 px-4">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-teal-700 text-xs font-bold tracking-tight text-white">
+              P2P
             </div>
+            <span className="truncate text-sm font-semibold tracking-tight text-slate-950">
+              P2P Manager
+            </span>
           </div>
 
-          {/* Grouped Workspace Navigation */}
           <nav
-            className="flex-1 overflow-y-auto px-3 py-4"
+            className="flex-1 overflow-y-auto px-3 py-3"
             aria-label="Main navigation"
           >
-            {renderNavGroups()}
+            {renderNavItems()}
           </nav>
 
-          {renderUserAndAttentionFooter()}
+          {renderUserFooter()}
         </aside>
 
         <main className="flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-7xl px-4 py-4 pb-20 md:px-6 md:py-6 md:pb-6">
+          <div className="mx-auto max-w-6xl px-4 py-5 pb-20 md:px-7 md:py-6 md:pb-8">
             {activePage === 'dashboard' && (
-              <DashboardPage key={`dashboard-${restoreVersion}`} />
+              <DashboardPage
+                key={`dashboard-${restoreVersion}`}
+                onOpenAttention={() => handleSelectPage('attention')}
+              />
             )}
             {activePage === 'catalog' && (
               <CatalogPage
@@ -632,7 +524,7 @@ export function App() {
       {/* Mobile Bottom Quick Tabs (< md) */}
       <nav
         aria-label="Quick navigation"
-        className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-5 border-t border-[var(--wb-border)] bg-[var(--wb-surface)]/95 backdrop-blur-xs md:hidden"
+        className="fixed right-0 bottom-0 left-0 z-30 grid grid-cols-5 border-t border-slate-200/80 bg-white/95 backdrop-blur-xs md:hidden"
       >
         {MOBILE_QUICK_TABS.map((item) => {
           const Icon = item.icon;
@@ -645,7 +537,7 @@ export function App() {
               aria-current={isActive ? 'page' : undefined}
               onClick={() => handleSelectPage(item.key)}
               className={`relative flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition-colors ${
-                isActive ? 'text-[var(--wb-primary)]' : 'text-slate-500'
+                isActive ? 'text-teal-700' : 'text-slate-500'
               }`}
             >
               <div className="relative">
@@ -665,7 +557,7 @@ export function App() {
           onClick={() => setMobileMenuOpen(true)}
           className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition-colors ${
             activePage === 'import' || activePage === 'settings'
-              ? 'text-[var(--wb-primary)]'
+              ? 'text-teal-700'
               : 'text-slate-500'
           }`}
         >

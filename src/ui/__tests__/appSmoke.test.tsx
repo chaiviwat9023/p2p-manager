@@ -206,17 +206,21 @@ describe('App & Cloud UI smoke tests', () => {
     expect(mainText()).toContain('นำเข้าไฟล์ยอดขาย Shopee / TikTok');
     expect(mainText()).toContain('ตัดสต็อกอัตโนมัติจากยอดขายนี้');
 
-    // 5. AttentionPage + Aliases sub-tab
+    // 5. AttentionPage + Aliases sub-tab (no manual re-resolve button)
     await clickNavTab('รายการรอตรวจสอบ');
-    expect(mainText()).toContain('รายการรอตรวจสอบ (Needs Attention)');
-    await clickMainButton('กฎ SKU Alias ที่จำไว้');
-    expect(mainText()).toContain('กฎ SKU Alias ที่จำไว้ (Saved SKU Aliases)');
+    expect(mainText()).toContain('รายการรอตรวจสอบ');
+    expect(mainText()).not.toContain('จับคู่ใหม่อัตโนมัติ');
+    await clickMainButton('กฎจับคู่ SKU ที่จำไว้');
+    expect(mainText()).toContain('กฎจับคู่ SKU ที่จำไว้');
 
-    // 6. SettingsBackupPage (Cloud JSON Export + Active Team)
+    // 6. SettingsBackupPage (Cloud JSON Export + Active Team + Channels only)
     await clickNavTab('ตั้งค่าและสำรองข้อมูล');
-    expect(mainText()).toContain('Export Data (JSON)');
+    expect(mainText()).toContain('ส่งออกไฟล์ JSON');
     expect(mainText()).toContain('Owner Test');
     expect(mainText()).toContain('owner@example.com');
+    expect(mainText()).toContain('ช่องทางขาย');
+    expect(mainText()).not.toContain('เพิ่มลายผ้า');
+    expect(mainText()).not.toContain('เพิ่มสี');
   });
 
   it('pauses useLiveRefresh polling and focus refetches while a modal is open (isPaused = true)', async () => {
@@ -334,10 +338,10 @@ describe('App & Cloud UI smoke tests', () => {
     });
     await flushEffects();
 
-    // Conflict banner names updatedByName and shows Reload Latest button
+    // Conflict banner names updatedByName and shows Thai reload button
     expect(container.textContent).toContain('Somchai Staff');
     const reloadBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent?.includes('Reload Latest'),
+      (btn) => btn.textContent?.includes('โหลดข้อมูลล่าสุด'),
     );
     expect(reloadBtn).toBeDefined();
   });
@@ -356,6 +360,6 @@ describe('App & Cloud UI smoke tests', () => {
     });
     await flushEffects();
 
-    expect(container.textContent).toContain('Reload / Sign In Again');
+    expect(container.textContent).toContain('โหลดหน้าใหม่เพื่อเข้าสู่ระบบ');
   });
 });

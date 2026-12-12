@@ -950,9 +950,8 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow="แค็ตตาล็อกและรหัส SKU มาตรฐาน"
         title="รายการสินค้า"
-        subtitle="จัดการสินค้า (Product Code, Pattern) ต้นทุนต่อหน่วย ราคาขาย สีสินค้า (Stock SKU) พร้อมรหัส SKU มาตรฐานและรูปภาพ"
+        subtitle="จัดการข้อมูลสินค้า ต้นทุนต่อหน่วย ราคาขาย สีสินค้า รหัส SKU มาตรฐาน และรูปภาพ"
         actions={
           activeTab === 'products' ? (
             <button
@@ -1034,7 +1033,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
             className="wb-btn-secondary shrink-0 px-3 py-1.5 text-xs"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Reload Latest
+            โหลดข้อมูลล่าสุด
           </button>
         </div>
       )}
@@ -1055,7 +1054,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ค้นหารหัส SKU, Product Code, ลายผ้า, ชื่อสินค้า, สี หรือหมายเหตุ..."
+                  placeholder="ค้นหารหัสสินค้า, รหัส SKU, ลายผ้า, ชื่อสินค้า, สี หรือหมายเหตุ..."
                   className="wb-input pl-9"
                 />
               </div>
@@ -1122,9 +1121,9 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                       <th className="wb-th w-10 text-center" />
                       <th className="wb-th">รหัส / ลาย</th>
                       <th className="wb-th">ชื่อสินค้า</th>
-                      <th className="wb-th text-right">ต้นทุน (Unit Cost)</th>
+                      <th className="wb-th text-right">ต้นทุนต่อตัว</th>
                       <th className="wb-th text-right">ราคาขายอ้างอิง</th>
-                      <th className="wb-th text-center">สี (Stock SKU)</th>
+                      <th className="wb-th text-center">สีและ SKU</th>
                       <th className="wb-th">สถานะ</th>
                       <th className="wb-th">หมายเหตุ</th>
                       <th className="wb-th text-right">จัดการ</th>
@@ -1171,7 +1170,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {/* Patterns Card */}
           <Card
-            title="ลายผ้ามาตรฐาน (Patterns)"
+            title="ลายผ้ามาตรฐาน"
             subtitle="ใช้ประกอบรหัส SKU อัตโนมัติ เช่น 3941-ช้าง-ดำ (ลบได้เฉพาะลายที่ยังไม่มีสินค้าใช้งาน)"
             headerBadge={
               <Badge variant="neutral">{patterns.length} ลาย</Badge>
@@ -1329,7 +1328,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         open={productModalOpen}
         onClose={() => !productSaving && setProductModalOpen(false)}
         title={editingProduct ? 'แก้ไขข้อมูลสินค้า' : 'เพิ่มสินค้าใหม่ (Product)'}
-        subtitle="ต้นทุน (Unit Cost) และราคาขายอ้างอิงใช้ร่วมกันทุกสีภายใต้รหัสสินค้าและลายเดียวกัน"
+        subtitle="ต้นทุนต่อตัวและราคาขายอ้างอิงใช้ร่วมกันทุกสีภายใต้รหัสสินค้าและลายเดียวกัน"
         closeDisabled={productSaving}
       >
         <form onSubmit={(e) => void handleSaveProduct(e)} className="space-y-4">
@@ -1354,7 +1353,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 className="wb-btn-secondary shrink-0 px-2.5 py-1 text-xs"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Reload Latest
+                โหลดข้อมูลล่าสุด
               </button>
             </div>
           )}
@@ -1381,7 +1380,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
-                รหัสสินค้า (Product Code) <span className="text-rose-600">*</span>
+                รหัสสินค้า <span className="text-rose-600">*</span>
               </label>
               <input
                 type="text"
@@ -1401,7 +1400,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <label className="text-xs font-medium text-slate-700">
-                  ลายผ้า (Pattern)
+                  ลายผ้า
                 </label>
                 <button
                   type="button"
@@ -1707,7 +1706,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         title={
           editingSku
             ? `แก้ไขสีสินค้า (${editingSku.color})`
-            : 'เพิ่มสีสินค้า (Stock SKU)'
+            : 'เพิ่มสีสินค้า'
         }
         subtitle={
           skuModalProduct
@@ -1738,7 +1737,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 className="wb-btn-secondary shrink-0 px-2.5 py-1 text-xs"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Reload Latest
+                โหลดข้อมูลล่าสุด
               </button>
             </div>
           )}
@@ -1810,7 +1809,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                 ) : (
                   <Lock className="h-3.5 w-3.5 text-slate-500" />
                 )}
-                <span>รหัส SKU มาตรฐาน (Stock SKU Code)</span>
+                <span>รหัส SKU มาตรฐาน</span>
               </div>
 
               <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">

@@ -324,14 +324,8 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow="Marketplace Import"
         title="นำเข้าไฟล์ยอดขาย Shopee / TikTok"
-        subtitle="อัปโหลดไฟล์คำสั่งซื้อ (.xlsx) เพื่อจับคู่รหัส Stock SKU คำนวณต้นทุน COGS และตัดสต็อกอัตโนมัติ (นำเข้าซ้ำได้โดยไม่เกิดยอดซ้ำ)"
-        badge={
-          <Badge variant="success" dot>
-            2-Step Safe Import
-          </Badge>
-        }
+        subtitle="อัปโหลดไฟล์คำสั่งซื้อ (.xlsx) เพื่อจับคู่รหัส SKU คำนวณต้นทุน และตัดสต็อกอัตโนมัติ นำเข้าซ้ำได้โดยไม่เกิดยอดซ้ำ"
       />
 
       {/* Error / Status Alerts */}
@@ -673,7 +667,7 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-slate-600" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-slate-900">
-                  สรุปรายการที่จะเข้าคิวรอตรวจสอบ (Needs Attention)
+                  สรุปรายการที่จะเข้าคิวรอตรวจสอบ
                 </h3>
               </div>
               <Badge

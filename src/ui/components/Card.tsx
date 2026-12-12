@@ -19,7 +19,7 @@ const PADDING_CLASSES: Record<NonNullable<CardProps['padding']>, string> = {
 };
 
 /**
- * Clean elevated workbench surface container with crisp 1px borders and optional header/footer bars.
+ * Clean surface container with crisp 1px borders and optional header/footer bars.
  */
 export function Card({
   children,
@@ -35,14 +35,14 @@ export function Card({
 
   return (
     <section
-      className={`rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
+      className={`rounded-2xl border border-slate-200/80 bg-white shadow-2xs ${className}`}
     >
       {hasHeader && (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-3.5">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/75 px-5 py-3.5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               {title && (
-                <h2 className="text-[15px] font-semibold text-slate-900 leading-snug">
+                <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-slate-950 leading-snug">
                   {title}
                 </h2>
               )}
@@ -57,7 +57,7 @@ export function Card({
       )}
       <div className={PADDING_CLASSES[padding]}>{children}</div>
       {footer && (
-        <footer className="border-t border-slate-200/80 bg-slate-50/70 px-5 py-3 rounded-b-xl">
+        <footer className="rounded-b-2xl border-t border-slate-200/75 bg-slate-50/70 px-5 py-3">
           {footer}
         </footer>
       )}

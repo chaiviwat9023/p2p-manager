@@ -4,25 +4,17 @@ import {
   CheckCircle2,
   Download,
   Loader2,
-  Palette,
   Plus,
   ShieldCheck,
-  Shapes,
   Store,
   Trash2,
   Users,
 } from 'lucide-react';
 import {
   createChannel,
-  createColor,
-  createPattern,
   deleteChannel,
-  deleteColor,
-  deletePattern,
   isApiClientError,
   listChannels,
-  listColors,
-  listPatterns,
   listUsers,
   type UserRecord,
 } from '../../api/client';
@@ -32,15 +24,12 @@ import {
   Card,
   EmptyState,
   PageHeader,
-  SegmentedControl,
   getErrorMessage,
 } from '../components';
 
 export interface SettingsBackupPageProps {
   onRestored?: () => void;
 }
-
-type ReferenceTab = 'channels' | 'patterns' | 'colors';
 
 function formatTimestamp(isoOrSqlite: string): string {
   const parsed = new Date(isoOrSqlite);
@@ -55,7 +44,7 @@ function formatTimestamp(isoOrSqlite: string): string {
 
 function formatReferenceError(err: unknown, entityLabel: string): string {
   if (isApiClientError(err) && err.code === 'IN_USE') {
-    return `ไม่สามารถลบ${entityLabel}นี้ได้ เนื่องจากกำลังถูกใช้งานอยู่ในข้อมูลสินค้า สต็อก หรือยอดขาย (409 IN_USE)`;
+    return `ไม่สามารถลบ${entityLabel}นี้ได้ เนื่องจากกำลังถูกใช้งานอยู่ในข้อมูลสินค้า สต็อก หรือยอดขาย`;
   }
   return getErrorMessage(err);
 }
@@ -226,11 +215,8 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
   const [usersLoading, setUsersLoading] = useState<boolean>(true);
   const [usersError, setUsersError] = useState<string | null>(null);
 
-  // Reference Data state
-  const [refTab, setRefTab] = useState<ReferenceTab>('channels');
+  // Channels state (patterns & colors live in CatalogPage -> attributes)
   const [channels, setChannels] = useState<string[]>([]);
-  const [patterns, setPatterns] = useState<string[]>([]);
-  const [colors, setColors] = useState<string[]>([]);
   const [refLoading, setRefLoading] = useState<boolean>(true);
   const [refLoadError, setRefLoadError] = useState<string | null>(null);
 
@@ -240,9 +226,9 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
     setUsersError(null);
     setRefLoadError(null);
 
-    const [usersResult, refResult] = await Promise.allSettled([
+    const [usersResult, channelsResult] = await Promise.allSettled([
       listUsers(),
-      Promise.all([listChannels(), listPatterns(), listColors()]),
+      listChannels(),
     ]);
 
     if (usersResult.status === 'fulfilled') {
@@ -252,13 +238,10 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
     }
     setUsersLoading(false);
 
-    if (refResult.status === 'fulfilled') {
-      const [ch, pat, col] = refResult.value;
-      setChannels(ch);
-      setPatterns(pat);
-      setColors(col);
+    if (channelsResult.status === 'fulfilled') {
+      setChannels(channelsResult.value);
     } else {
-      setRefLoadError(getErrorMessage(refResult.reason));
+      setRefLoadError(getErrorMessage(channelsResult.reason));
     }
     setRefLoading(false);
   }, []);
@@ -290,41 +273,19 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
     setChannels(await listChannels());
   };
 
-  const handleAddPattern = async (name: string) => {
-    await createPattern(name);
-    setPatterns(await listPatterns());
-  };
-
-  const handleDeletePattern = async (name: string) => {
-    await deletePattern(name);
-    setPatterns(await listPatterns());
-  };
-
-  const handleAddColor = async (name: string) => {
-    await createColor(name);
-    setColors(await listColors());
-  };
-
-  const handleDeleteColor = async (name: string) => {
-    await deleteColor(name);
-    setColors(await listColors());
-  };
-
   const activeUserCount = users.filter((u) => u.status === 'active').length;
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="System & Team Settings"
         title="ตั้งค่า ส่งออกข้อมูล และทีมงาน"
-        subtitle="ส่งออกข้อมูลฐานข้อมูลทั้งหมดเป็นไฟล์ JSON ตรวจสอบรายชื่อทีมงาน และจัดการข้อมูลอ้างอิง (ช่องทางขาย ลายผ้า และสีมาตรฐาน)"
+        subtitle="ส่งออกข้อมูลฐานข้อมูลเป็นไฟล์ JSON ตรวจสอบรายชื่อทีมงาน และจัดการช่องทางขาย"
       />
 
-      {/* Section 1: Export Data (JSON) */}
+      {/* Section 1: JSON Backup Export */}
       <Card
-        title="Export Data (JSON)"
-        subtitle="ดาวน์โหลดข้อมูลทั้งหมดในฐานข้อมูล D1 (สินค้า, Stock SKU, รายการเคลื่อนไหวสต็อก, ยอดขาย, SKU Alias และทีมงาน) เป็นไฟล์ JSON เดียวเพื่อสำรองหรือย้ายข้อมูล"
-        headerBadge={<Badge variant="info">Cloud D1 Snapshot</Badge>}
+        title="ส่งออกข้อมูลสำรองเป็น JSON"
+        subtitle="ดาวน์โหลดข้อมูลทั้งหมดในระบบ ทั้งสินค้า รหัส SKU รายการสต็อก ยอดขาย กฎจับคู่ และรายชื่อทีมงานเป็นไฟล์ JSON เดียว"
       >
         <div className="flex flex-wrap items-center gap-3">
           <button
@@ -338,10 +299,10 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
             ) : (
               <Download className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{exportBusy ? 'กำลังส่งออกข้อมูล...' : 'Export Data (JSON)'}</span>
+            <span>{exportBusy ? 'กำลังส่งออกข้อมูล...' : 'ส่งออกไฟล์ JSON'}</span>
           </button>
           <span className="text-xs text-slate-500">
-            การกู้คืนย้อนหลังระดับฐานข้อมูลรองรับผ่าน Cloudflare D1 Time Travel (สูงสุด 30 วัน)
+            กู้คืนข้อมูลย้อนหลังระดับฐานข้อมูลได้สูงสุด 30 วันผ่าน Cloudflare D1 Time Travel
           </span>
         </div>
 
@@ -396,12 +357,12 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
 
       {/* Section 2: Active Team */}
       <Card
-        title="Active Team (รายชื่อผู้ใช้งานในระบบ)"
-        subtitle="บัญชีผู้ใช้งานที่ได้รับสิทธิ์เข้าถึงและบันทึกประวัติผู้ทำรายการ (Actor Attribution)"
+        title="รายชื่อทีมงานในระบบ"
+        subtitle="บัญชีผู้ใช้งานที่ได้รับสิทธิ์เข้าถึงและบันทึกประวัติผู้ทำรายการ"
         headerBadge={
           <Badge variant="success" dot>
-            <span className="tabular-nums">{activeUserCount}</span> Active /{' '}
-            <span className="tabular-nums">{users.length}</span> ทั้งหมด
+            ใช้งานอยู่ <span className="tabular-nums">{activeUserCount}</span> จาก{' '}
+            <span className="tabular-nums">{users.length}</span> คน
           </Badge>
         }
       >
@@ -431,10 +392,10 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr>
-                  <th className="wb-th">ชื่อผู้ใช้งาน (Display Name)</th>
-                  <th className="wb-th">อีเมล (Email)</th>
-                  <th className="wb-th">บทบาท (Role)</th>
-                  <th className="wb-th">สถานะ (Status)</th>
+                  <th className="wb-th">ชื่อผู้ใช้งาน</th>
+                  <th className="wb-th">อีเมล</th>
+                  <th className="wb-th">บทบาท</th>
+                  <th className="wb-th">สถานะ</th>
                 </tr>
               </thead>
               <tbody>
@@ -448,7 +409,7 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
                     </td>
                     <td className="wb-td">
                       <Badge variant={user.role === 'owner' ? 'info' : 'neutral'}>
-                        {user.role}
+                        {user.role === 'owner' ? 'เจ้าของร้าน' : 'พนักงาน'}
                       </Badge>
                     </td>
                     <td className="wb-td">
@@ -456,7 +417,7 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
                         variant={user.status === 'active' ? 'success' : 'danger'}
                         dot
                       >
-                        {user.status}
+                        {user.status === 'active' ? 'ใช้งานอยู่' : 'ปิดใช้งาน'}
                       </Badge>
                     </td>
                   </tr>
@@ -469,34 +430,21 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
         <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-600">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
           <p>
-            การเพิ่มหรือปิดสิทธิ์ผู้ใช้งาน (User provisioning / deactivation) ทำผ่านฐานข้อมูล{' '}
-            <span className="font-semibold text-slate-800">Cloudflare D1</span> (เช่น{' '}
-            <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] text-slate-800">
-              wrangler d1 execute --remote
-            </code>{' '}
-            หรือ Cloudflare Dashboard D1 Console) ควบคู่กับนโยบาย Cloudflare Access
-            โดยเมื่อตั้งค่า <code className="font-mono text-slate-800">status = &apos;inactive&apos;</code>{' '}
-            ระบบจะบล็อกสิทธิ์ทันที (403 Forbidden)
+            การเพิ่มหรือปิดสิทธิ์ผู้ใช้งานทำผ่านฐานข้อมูล{' '}
+            <span className="font-semibold text-slate-800">Cloudflare D1</span> ควบคู่กับนโยบาย Cloudflare Access
+            เมื่อเปลี่ยนสถานะเป็น <code className="font-mono text-slate-800">inactive</code> ระบบจะระงับสิทธิ์ทันที
           </p>
         </div>
       </Card>
 
-      {/* Section 3: Reference Data Management */}
+      {/* Section 3: Sales Channels */}
       <Card
-        title="ข้อมูลอ้างอิง (Reference Data)"
-        subtitle="จัดการช่องทางขาย (Channels) ลายผ้า (Patterns) และสีมาตรฐาน (Colors) — ลบได้เฉพาะรายการที่ยังไม่ถูกใช้งาน"
-        actions={
-          <SegmentedControl<ReferenceTab>
-            ariaLabel="เลือกหมวดข้อมูลอ้างอิง"
-            size="sm"
-            value={refTab}
-            onChange={setRefTab}
-            options={[
-              { value: 'channels', label: 'ช่องทางขาย', count: channels.length },
-              { value: 'patterns', label: 'ลายผ้า', count: patterns.length },
-              { value: 'colors', label: 'สีมาตรฐาน', count: colors.length },
-            ]}
-          />
+        title="ช่องทางขาย"
+        subtitle="จัดการรายชื่อช่องทางขายที่ใช้บันทึกยอดและสรุปภาพรวม ลบได้เฉพาะช่องทางที่ยังไม่ถูกใช้งาน (ลายผ้าและสีมาตรฐานจัดการได้ที่หน้ารายการสินค้า)"
+        headerBadge={
+          <Badge variant="neutral">
+            <span className="tabular-nums">{channels.length}</span> ช่องทาง
+          </Badge>
         }
       >
         {refLoadError && (
@@ -505,57 +453,23 @@ export function SettingsBackupPage(_props: SettingsBackupPageProps) {
             className="mb-4 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-            <span>ไม่สามารถโหลดข้อมูลอ้างอิงได้: {refLoadError}</span>
+            <span>ไม่สามารถโหลดรายชื่อช่องทางขายได้: {refLoadError}</span>
           </div>
         )}
 
-        {refTab === 'channels' && (
-          <ReferenceSection
-            key="channels"
-            items={channels}
-            loading={refLoading}
-            entityLabel="ช่องทางขาย"
-            placeholder="เพิ่มช่องทางขาย เช่น Lazada, Line, หน้าร้าน..."
-            addButtonLabel="เพิ่มช่องทาง"
-            emptyTitle="ยังไม่มีช่องทางขาย"
-            emptyDescription="เพิ่มช่องทางขายด้านบนเพื่อใช้ในการบันทึกยอดขายและสรุปภาพรวม"
-            icon={<Store className="h-4 w-4" />}
-            onAdd={handleAddChannel}
-            onDelete={handleDeleteChannel}
-          />
-        )}
-
-        {refTab === 'patterns' && (
-          <ReferenceSection
-            key="patterns"
-            items={patterns}
-            loading={refLoading}
-            entityLabel="ลายผ้า"
-            placeholder="เพิ่มลายผ้า เช่น ช้าง, ริ้ว, ดอก, พื้น..."
-            addButtonLabel="เพิ่มลายผ้า"
-            emptyTitle="ยังไม่มีรายการลายผ้า"
-            emptyDescription="เพิ่มลายผ้าด้านบนเพื่อใช้ในการสร้างสินค้าและ Stock SKU"
-            icon={<Shapes className="h-4 w-4" />}
-            onAdd={handleAddPattern}
-            onDelete={handleDeletePattern}
-          />
-        )}
-
-        {refTab === 'colors' && (
-          <ReferenceSection
-            key="colors"
-            items={colors}
-            loading={refLoading}
-            entityLabel="สีมาตรฐาน"
-            placeholder="เพิ่มสีมาตรฐาน เช่น ขาว, ดำ, กรม, ครีม..."
-            addButtonLabel="เพิ่มสี"
-            emptyTitle="ยังไม่มีรายการสีมาตรฐาน"
-            emptyDescription="เพิ่มสีมาตรฐานด้านบนเพื่อใช้ในการสร้าง Stock SKU"
-            icon={<Palette className="h-4 w-4" />}
-            onAdd={handleAddColor}
-            onDelete={handleDeleteColor}
-          />
-        )}
+        <ReferenceSection
+          key="channels"
+          items={channels}
+          loading={refLoading}
+          entityLabel="ช่องทางขาย"
+          placeholder="เพิ่มช่องทางขาย เช่น Lazada, Line, หน้าร้าน..."
+          addButtonLabel="เพิ่มช่องทาง"
+          emptyTitle="ยังไม่มีช่องทางขาย"
+          emptyDescription="เพิ่มช่องทางขายด้านบนเพื่อใช้ในการบันทึกยอดขายและสรุปภาพรวม"
+          icon={<Store className="h-4 w-4" />}
+          onAdd={handleAddChannel}
+          onDelete={handleDeleteChannel}
+        />
       </Card>
     </div>
   );
