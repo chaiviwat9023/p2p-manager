@@ -1,121 +1,63 @@
-import { open, save } from '@tauri-apps/plugin-dialog';
-import { readFile } from '@tauri-apps/plugin-fs';
 import {
-  dbClient,
-  type BackupResult,
-  type DbClient,
-  type RestoreResult,
-} from '../db';
+  exportJsonSnapshot,
+  type JsonExportSnapshot,
+} from '../api/client';
 
 export interface PickedXlsxFile {
-  path: string;
   filename: string;
   buffer: Uint8Array;
 }
 
-function buildDefaultBackupFilename(): string {
+export interface ExportJsonBackupResult {
+  filename: string;
+  snapshot: JsonExportSnapshot;
+}
+
+function buildDefaultJsonExportFilename(): string {
   const now = new Date();
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
-  return `p2p-manager-backup-${yyyy}-${mm}-${dd}.zip`;
-}
-
-function extractFilename(filePath: string): string {
-  const parts = filePath.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] ?? 'import.xlsx';
-}
-
-function normalizeSelectedPath(selected: string | string[] | null): string | null {
-  if (selected == null) return null;
-  const path = Array.isArray(selected) ? selected[0] : selected;
-  if (!path || path.trim().length === 0) return null;
-  return path;
+  return `p2p-manager-backup-${yyyy}-${mm}-${dd}.json`;
 }
 
 /**
- * Exports a consistent SQLite snapshot + images archive to `destZipPath`.
+ * Fetches a structured JSON snapshot of all D1 tables from `GET /api/export/json`
+ * and triggers a one-click browser file download.
  */
-export async function exportBackupArchive(
-  destZipPath: string,
-  db: DbClient = dbClient,
-): Promise<BackupResult> {
-  const trimmed = destZipPath.trim();
-  if (trimmed.length === 0) {
-    throw new Error('Destination backup zip path is required.');
+export async function exportJsonBackup(): Promise<ExportJsonBackupResult> {
+  const snapshot = await exportJsonSnapshot();
+  const filename = buildDefaultJsonExportFilename();
+
+  if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+      type: 'application/json',
+    });
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
   }
-  return db.backupZip(trimmed);
+
+  return { filename, snapshot };
 }
 
 /**
- * Restores the SQLite database and `images/` directory from `srcZipPath`.
+ * Reads a browser-selected `.xlsx` `File` (from `<input type="file">` or drag-and-drop)
+ * into a `Uint8Array` for client-side zero-PII workbook parsing.
  */
-export async function restoreBackupArchive(
-  srcZipPath: string,
-  db: DbClient = dbClient,
-): Promise<RestoreResult> {
-  const trimmed = srcZipPath.trim();
-  if (trimmed.length === 0) {
-    throw new Error('Source backup zip path is required.');
-  }
-  return db.restoreZip(trimmed);
-}
-
-/**
- * Prompts the user to pick a `.zip` save location and exports a full backup.
- * Returns `null` if the user cancels the dialog.
- */
-export async function pickAndExportBackup(
-  db: DbClient = dbClient,
-): Promise<BackupResult | null> {
-  const destPath = await save({
-    title: 'Export P2P Manager Backup',
-    defaultPath: buildDefaultBackupFilename(),
-    filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
-  });
-
-  if (!destPath) return null;
-  return exportBackupArchive(destPath, db);
-}
-
-/**
- * Prompts the user to pick a `.zip` backup file and restores it.
- * Returns `null` if the user cancels the dialog.
- */
-export async function pickAndRestoreBackup(
-  db: DbClient = dbClient,
-): Promise<RestoreResult | null> {
-  const selected = await open({
-    title: 'Restore P2P Manager Backup',
-    multiple: false,
-    directory: false,
-    filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
-  });
-
-  const srcPath = normalizeSelectedPath(selected);
-  if (!srcPath) return null;
-  return restoreBackupArchive(srcPath, db);
-}
-
-/**
- * Prompts the user to pick a `.xlsx` marketplace export file and reads its bytes.
- * Returns `null` if the user cancels the dialog.
- */
-export async function pickXlsxFile(): Promise<PickedXlsxFile | null> {
-  const selected = await open({
-    title: 'Select Marketplace Order Export (.xlsx)',
-    multiple: false,
-    directory: false,
-    filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }],
-  });
-
-  const filePath = normalizeSelectedPath(selected);
-  if (!filePath) return null;
-
-  const buffer = await readFile(filePath);
+export async function readXlsxFile(file: File): Promise<PickedXlsxFile> {
+  const arrayBuffer = await file.arrayBuffer();
   return {
-    path: filePath,
-    filename: extractFilename(filePath),
-    buffer,
+    filename: file.name || 'import.xlsx',
+    buffer: new Uint8Array(arrayBuffer),
   };
 }

@@ -1,21 +1,18 @@
 import {
-  parseMarketplaceWorkbook,
-  resolveSaleLines,
-  type EngineSummary,
-  type MarketplaceChannel,
-  type ResolutionContext,
-  type ResolvedSaleLine,
-} from '../core';
-import {
-  dbClient,
+  commitImportApi,
   deleteImportBatch,
-  listProducts,
-  listSkuAliases,
-  listStockSkus,
-  type DbClient,
-  type ImportBatchInput,
-  type ImportBatchResult,
-} from '../db';
+  previewImportApi,
+  type CommitImportResult,
+  type ImportIssueCounts,
+} from '../api/client';
+import type { EngineSummary } from '../core/engine';
+import type {
+  MarketplaceChannel,
+  RawSaleLine,
+  ResolvedSaleLine,
+} from '../core/types';
+
+export const MAX_IMPORT_LINES = 2500;
 
 export interface PreviewMarketplaceImportInput {
   channel: MarketplaceChannel;
@@ -23,11 +20,6 @@ export interface PreviewMarketplaceImportInput {
   filename: string;
   periodLabel: string;
   affectsStock: boolean;
-}
-
-export interface ImportIssueCounts {
-  unmatched_sku: number;
-  missing_cost: number;
 }
 
 export interface ImportPreviewReport {
@@ -40,119 +32,82 @@ export interface ImportPreviewReport {
   activeRows: number;
   skippedEmptyRows: number;
   warnings: string[];
+  rawLines: RawSaleLine[];
   resolvedLines: ResolvedSaleLine[];
   summary: EngineSummary;
   issueCounts: ImportIssueCounts;
 }
 
-/**
- * Loads catalog products, stock SKUs, and teachable SKU aliases
- * needed to run pure 2-layer strict `resolveSaleLines` matching.
- */
-export async function buildResolutionContext(
-  db: DbClient = dbClient,
-): Promise<ResolutionContext> {
-  const [products, stockSkus, skuAliases] = await Promise.all([
-    listProducts(true, db),
-    listStockSkus(undefined, db),
-    listSkuAliases(db),
-  ]);
-
-  return {
-    products,
-    stockSkus,
-    skuAliases,
-  };
-}
+export type { CommitImportResult, ImportIssueCounts };
 
 /**
- * Parses a Shopee or TikTok `.xlsx` export in memory and resolves lines against
- * the current standardized Stock SKUs and SKU Alias rules without writing to SQLite.
+ * Lazily loads `src/core/adapters` (keeping `exceljs` out of the initial bundle),
+ * parses a Shopee or TikTok `.xlsx` workbook in browser memory with zero buyer PII,
+ * enforces the 2,500-line client cap, and previews resolution via `POST /api/imports/preview`.
  */
 export async function previewMarketplaceImport(
   input: PreviewMarketplaceImportInput,
-  db: DbClient = dbClient,
 ): Promise<ImportPreviewReport> {
-  const [preview, ctx] = await Promise.all([
-    parseMarketplaceWorkbook(input.channel, input.buffer),
-    buildResolutionContext(db),
-  ]);
+  const { parseMarketplaceWorkbook } = await import('../core/adapters');
+  const parsed = await parseMarketplaceWorkbook(input.channel, input.buffer);
 
-  const { resolved, summary } = resolveSaleLines(preview.lines, ctx);
-
-  const issueCounts: ImportIssueCounts = {
-    unmatched_sku: 0,
-    missing_cost: 0,
-  };
-
-  for (const line of resolved) {
-    for (const issue of line.issues) {
-      issueCounts[issue] += 1;
-    }
+  if (parsed.lines.length > MAX_IMPORT_LINES) {
+    throw new Error(
+      `Import file contains ${parsed.lines.length.toLocaleString()} lines, exceeding the maximum of ${MAX_IMPORT_LINES.toLocaleString()} lines per upload. Please split the export by month or period.`,
+    );
   }
 
-  return {
+  const serverPreview = await previewImportApi({
     channel: input.channel,
-    periodLabel: input.periodLabel,
+    period_label: input.periodLabel,
     filename: input.filename,
-    affectsStock: input.affectsStock,
-    totalRows: preview.total_rows,
-    cancelledRows: preview.cancelled_rows,
-    activeRows: preview.active_rows,
-    skippedEmptyRows: preview.skipped_empty_rows,
-    warnings: preview.warnings,
-    resolvedLines: resolved,
-    summary,
-    issueCounts,
+    affects_stock: input.affectsStock,
+    lines: parsed.lines,
+  });
+
+  return {
+    channel: serverPreview.channel,
+    periodLabel: serverPreview.periodLabel || input.periodLabel,
+    filename: serverPreview.filename ?? input.filename,
+    affectsStock: serverPreview.affectsStock,
+    totalRows: serverPreview.totalRows,
+    cancelledRows: serverPreview.cancelledRows,
+    activeRows: serverPreview.activeRows,
+    skippedEmptyRows: parsed.skipped_empty_rows,
+    warnings: parsed.warnings,
+    rawLines: parsed.lines,
+    resolvedLines: serverPreview.resolvedLines,
+    summary: serverPreview.summary,
+    issueCounts: serverPreview.issueCounts,
   };
 }
 
 /**
- * Commits a previewed marketplace import atomically via `db.importBatchTx`.
- * Preserves existing `manual_override = 1` assignments on re-imported lines in Rust.
+ * Commits a previewed marketplace import atomically via `POST /api/imports`
+ * using only the whitelisted, zero-PII `RawSaleLine[]` array.
  */
 export async function commitMarketplaceImport(
   previewReport: ImportPreviewReport,
-  db: DbClient = dbClient,
-): Promise<ImportBatchResult> {
-  const batchInput: ImportBatchInput = {
-    source_type: 'xlsx_upload',
+): Promise<CommitImportResult> {
+  if (previewReport.rawLines.length > MAX_IMPORT_LINES) {
+    throw new Error(
+      `Import batch contains ${previewReport.rawLines.length.toLocaleString()} lines, exceeding the maximum of ${MAX_IMPORT_LINES.toLocaleString()} lines per upload.`,
+    );
+  }
+
+  return commitImportApi({
     channel: previewReport.channel,
     period_label: previewReport.periodLabel,
     filename: previewReport.filename,
-    affects_stock: previewReport.affectsStock ? 1 : 0,
-    lines: previewReport.resolvedLines.map((line) => ({
-      order_id: line.order_id,
-      line_key: line.line_key,
-      external_line_id: line.external_line_id,
-      order_date: line.order_date,
-      order_status_raw: line.order_status_raw,
-      is_cancelled: line.is_cancelled ? 1 : 0,
-      seller_sku_raw: line.seller_sku_raw,
-      product_name_raw: line.product_name_raw,
-      variation_raw: line.variation_raw,
-      quantity: line.quantity,
-      returned_qty: line.returned_qty,
-      net_quantity: line.net_quantity,
-      product_id: line.product_id,
-      stock_sku_id: line.stock_sku_id,
-      unit_cost_snapshot: line.unit_cost_snapshot,
-      manual_override: 0,
-      net_revenue: null,
-      platform_fees: null,
-      currency: 'THB',
-    })),
-  };
-
-  return db.importBatchTx(batchInput);
+    affects_stock: previewReport.affectsStock,
+    source_type: 'xlsx_upload',
+    lines: previewReport.rawLines,
+  });
 }
 
 /**
- * Deletes an Import Batch (rolling back any newly created Sale Lines via cascade).
+ * Deletes an Import Batch via `DELETE /api/imports/batches/:id`.
  */
-export async function rollbackImportBatch(
-  batchId: number,
-  db: DbClient = dbClient,
-): Promise<void> {
-  await deleteImportBatch(batchId, db);
+export async function rollbackImportBatch(batchId: number): Promise<void> {
+  await deleteImportBatch(batchId);
 }

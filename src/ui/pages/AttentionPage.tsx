@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BookmarkCheck,
   CheckCircle2,
   Link2,
@@ -17,25 +18,30 @@ import {
   formatStandardSku,
   normalizeMatchKey,
   normalizePattern,
-  type AttentionIssueType,
-} from '../../core';
-import { isSkuAliasMatchType } from '../../core/types';
+} from '../../core/normalization';
 import {
-  addColor,
-  addPattern,
-  deleteSkuAlias,
-  listColors,
-  listNeedsAttentionLines,
-  listPatterns,
-  listSkuAliases,
-  listStockSkusWithProduct,
-  type AttentionLineRow,
+  isSkuAliasMatchType,
+  type AttentionIssueType,
   type SkuAliasMatchType,
+} from '../../core/types';
+import {
+  createColor,
+  createPattern,
+  isVersionConflictError,
+  listColors,
+  listPatterns,
+  listProducts,
+  listStockSkus,
+  type AttentionLineRow,
+  type ProductRow,
   type SkuAliasRow,
   type StockSkuWithProduct,
-} from '../../db';
+} from '../../api/client';
 import {
   assignLineToStockSku,
+  deleteSkuAlias,
+  listNeedsAttentionLines,
+  listSkuAliases,
   quickAddProductSkuAndResolve,
   reResolveAllUnresolvedLines,
   updateProductCostAndResolve,
@@ -52,6 +58,7 @@ import {
   SegmentedControl,
   SkuCodePill,
 } from '../components';
+import { useLiveRefresh } from '../hooks/useLiveRefresh';
 
 export interface AttentionPageProps {
   onResolved?: () => void;
@@ -166,6 +173,7 @@ function AssignStockSkuForm({
       await onSubmit({
         lineId: row.id,
         stockSkuId: skuIdNum,
+        version: row.version,
         saveSkuAlias: canSaveAlias && saveSkuAlias,
         aliasMatchType: matchType,
         channelScope: channelScope === 'channel' ? row.channel : null,
@@ -173,9 +181,11 @@ function AssignStockSkuForm({
         productNameRaw: row.product_name_raw,
       });
     } catch (err) {
-      setLocalError(
-        err instanceof Error ? err.message : 'ไม่สามารถผูก Stock SKU ได้',
-      );
+      if (!isVersionConflictError(err)) {
+        setLocalError(
+          err instanceof Error ? err.message : 'ไม่สามารถผูก Stock SKU ได้',
+        );
+      }
     } finally {
       setIsSaving(false);
     }
@@ -553,6 +563,7 @@ function QuickAddSkuForm({
     try {
       await onQuickAdd({
         lineId: row.id,
+        version: row.version,
         product_code: trimmedCode,
         pattern: normalizePattern(pattern),
         name: name.trim(),
@@ -568,7 +579,9 @@ function QuickAddSkuForm({
         productNameRaw: row.product_name_raw,
       });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'ไม่สามารถสร้างสินค้าและสีใหม่ได้');
+      if (!isVersionConflictError(err)) {
+        setLocalError(err instanceof Error ? err.message : 'ไม่สามารถสร้างสินค้าและสีใหม่ได้');
+      }
     } finally {
       setIsSaving(false);
     }
@@ -863,10 +876,11 @@ function QuickAddSkuForm({
 
 interface MissingCostFormProps {
   row: AttentionLineRow;
+  productVersion: number | null;
   onSubmit: (payload: UpdateProductCostInput) => Promise<void>;
 }
 
-function MissingCostForm({ row, onSubmit }: MissingCostFormProps) {
+function MissingCostForm({ row, productVersion, onSubmit }: MissingCostFormProps) {
   const [unitCostStr, setUnitCostStr] = useState(
     row.unit_cost != null ? String(row.unit_cost) : '',
   );
@@ -878,8 +892,8 @@ function MissingCostForm({ row, onSubmit }: MissingCostFormProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (row.product_id === null) {
-      setLocalError('ไม่พบรหัสสินค้าแม่ของรายการนี้');
+    if (row.product_id === null || productVersion === null) {
+      setLocalError('ไม่พบข้อมูลเวอร์ชันของสินค้าแม่ กรุณาโหลดข้อมูลล่าสุดแล้วลองอีกครั้ง');
       return;
     }
 
@@ -908,13 +922,16 @@ function MissingCostForm({ row, onSubmit }: MissingCostFormProps) {
     try {
       await onSubmit({
         productId: row.product_id,
+        version: productVersion,
         unit_cost: parsedCost,
         sale_price: parsedSalePrice,
       });
     } catch (err) {
-      setLocalError(
-        err instanceof Error ? err.message : 'ไม่สามารถบันทึกต้นทุนสินค้าได้',
-      );
+      if (!isVersionConflictError(err)) {
+        setLocalError(
+          err instanceof Error ? err.message : 'ไม่สามารถบันทึกต้นทุนสินค้าได้',
+        );
+      }
     } finally {
       setIsSaving(false);
     }
@@ -998,6 +1015,7 @@ interface UnmatchedSkuCardBodyProps {
   stockSkus: StockSkuWithProduct[];
   patterns: string[];
   colors: string[];
+  onQuickAddToggle: (lineId: number, open: boolean) => void;
   onAddPattern: (name: string) => Promise<string>;
   onAddColor: (name: string) => Promise<string>;
   onAssign: AssignStockSkuFormProps['onSubmit'];
@@ -1009,6 +1027,7 @@ function UnmatchedSkuCardBody({
   stockSkus,
   patterns,
   colors,
+  onQuickAddToggle,
   onAddPattern,
   onAddColor,
   onAssign,
@@ -1017,6 +1036,13 @@ function UnmatchedSkuCardBody({
   const [mode, setMode] = useState<'assign' | 'quick_add'>(
     stockSkus.length > 0 ? 'assign' : 'quick_add',
   );
+
+  useEffect(() => {
+    onQuickAddToggle(row.id, mode === 'quick_add');
+    return () => {
+      onQuickAddToggle(row.id, false);
+    };
+  }, [mode, onQuickAddToggle, row.id]);
 
   if (mode === 'quick_add') {
     return (
@@ -1043,6 +1069,11 @@ function UnmatchedSkuCardBody({
   );
 }
 
+interface ConflictBannerState {
+  updatedByName: string | null;
+  message: string;
+}
+
 export function AttentionPage({ onResolved }: AttentionPageProps) {
   const [topTab, setTopTab] = useState<AttentionTopTab>('queue');
   const [activeFilter, setActiveFilter] = useState<IssueFilterTab>('all');
@@ -1050,6 +1081,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
   const [aliasSearchQuery, setAliasSearchQuery] = useState('');
 
   const [lines, setLines] = useState<AttentionLineRow[]>([]);
+  const [products, setProducts] = useState<ProductRow[]>([]);
   const [stockSkus, setStockSkus] = useState<StockSkuWithProduct[]>([]);
   const [aliases, setAliases] = useState<SkuAliasRow[]>([]);
   const [patterns, setPatterns] = useState<string[]>(['(none)']);
@@ -1059,46 +1091,91 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
   const [isReResolving, setIsReResolving] = useState(false);
   const [confirmDeleteAliasId, setConfirmDeleteAliasId] = useState<number | null>(null);
   const [deletingAliasId, setDeletingAliasId] = useState<number | null>(null);
+  const [openQuickAddIds, setOpenQuickAddIds] = useState<Set<number>>(() => new Set());
+  const [conflictBanner, setConflictBanner] = useState<ConflictBannerState | null>(null);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setIsLoading(true);
-    setErrorMsg(null);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+      setErrorMsg(null);
+    }
     try {
       const [
         attentionRows,
+        productRows,
         skuRows,
         aliasRows,
         patternRows,
         colorRows,
       ] = await Promise.all([
         listNeedsAttentionLines(),
-        listStockSkusWithProduct(),
+        listProducts(true),
+        listStockSkus(),
         listSkuAliases(),
         listPatterns(),
         listColors(),
       ]);
       setLines(attentionRows);
+      setProducts(productRows);
       setStockSkus(skuRows);
       setAliases(aliasRows);
       setPatterns(patternRows);
       setColors(colorRows);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? `ไม่สามารถโหลดรายการรอตรวจสอบได้: ${err.message}`
-          : 'ไม่สามารถโหลดรายการรอตรวจสอบได้',
-      );
+      if (!silent) {
+        setErrorMsg(
+          err instanceof Error
+            ? `ไม่สามารถโหลดรายการรอตรวจสอบได้: ${err.message}`
+            : 'ไม่สามารถโหลดรายการรอตรวจสอบได้',
+        );
+      }
     } finally {
-      setIsLoading(false);
+      if (!silent) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleSilentRefresh = useCallback(() => {
+    return loadAll(true);
+  }, [loadAll]);
+
+  const handleQuickAddToggle = useCallback((lineId: number, open: boolean) => {
+    setOpenQuickAddIds((prev) => {
+      const has = prev.has(lineId);
+      if (open && has) return prev;
+      if (!open && !has) return prev;
+      const next = new Set(prev);
+      if (open) {
+        next.add(lineId);
+      } else {
+        next.delete(lineId);
+      }
+      return next;
+    });
+  }, []);
+
+  useLiveRefresh({
+    onRefresh: handleSilentRefresh,
+    isPaused:
+      openQuickAddIds.size > 0 ||
+      isReResolving ||
+      confirmDeleteAliasId !== null ||
+      deletingAliasId !== null ||
+      conflictBanner !== null,
+  });
+
+  const productById = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products],
+  );
 
   const skuById = useMemo(
     () => new Map(stockSkus.map((s) => [s.id, s])),
@@ -1169,53 +1246,92 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
     }
   };
 
+  const handleReloadLatest = async () => {
+    setConflictBanner(null);
+    setErrorMsg(null);
+    await loadAll();
+  };
+
   const handleAssignStockSku = async (payload: AssignLineToStockSkuInput) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    const result = await assignLineToStockSku(payload);
-    await loadAll();
-    onResolved?.();
+    setConflictBanner(null);
+    try {
+      const result = await assignLineToStockSku(payload);
+      await loadAll();
+      onResolved?.();
 
-    const base = result.savedAlias
-      ? 'ผูก Stock SKU และบันทึกกฎ SKU Alias ถาวรเรียบร้อยแล้ว'
-      : 'ผูก Stock SKU เรียบร้อยแล้ว';
-    setStatusMsg(formatRematchSummary(base, result.rematch));
+      const base = result.savedAlias
+        ? 'ผูก Stock SKU และบันทึกกฎ SKU Alias ถาวรเรียบร้อยแล้ว'
+        : 'ผูก Stock SKU เรียบร้อยแล้ว';
+      setStatusMsg(formatRematchSummary(base, result.rematch));
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        setConflictBanner({
+          updatedByName: err.updatedByName,
+          message: err.message,
+        });
+      }
+      throw err;
+    }
   };
 
   const handleQuickAddSku = async (payload: QuickAddProductSkuInput) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    const result = await quickAddProductSkuAndResolve(payload);
-    await loadAll();
-    onResolved?.();
+    setConflictBanner(null);
+    try {
+      const result = await quickAddProductSkuAndResolve(payload);
+      await loadAll();
+      onResolved?.();
 
-    const base = `สร้างและจับคู่ SKU ${result.stockSku.sku_code} เรียบร้อยแล้ว`;
-    setStatusMsg(formatRematchSummary(base, result.rematch));
+      const base = `สร้างและจับคู่ SKU ${result.stockSku.sku_code} เรียบร้อยแล้ว`;
+      setStatusMsg(formatRematchSummary(base, result.rematch));
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        setConflictBanner({
+          updatedByName: err.updatedByName,
+          message: err.message,
+        });
+      }
+      throw err;
+    }
   };
 
   const handleUpdateMissingCost = async (payload: UpdateProductCostInput) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    const result = await updateProductCostAndResolve(payload);
-    await loadAll();
-    onResolved?.();
+    setConflictBanner(null);
+    try {
+      const result = await updateProductCostAndResolve(payload);
+      await loadAll();
+      onResolved?.();
 
-    const base = `บันทึกต้นทุนสินค้า ${result.product.product_code} (฿${formatCurrency(payload.unit_cost)}) เรียบร้อยแล้ว`;
-    setStatusMsg(formatRematchSummary(base, result.rematch));
+      const base = `บันทึกต้นทุนสินค้า ${result.product.product_code} (฿${formatCurrency(payload.unit_cost)}) เรียบร้อยแล้ว`;
+      setStatusMsg(formatRematchSummary(base, result.rematch));
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        setConflictBanner({
+          updatedByName: err.updatedByName,
+          message: err.message,
+        });
+      }
+      throw err;
+    }
   };
 
   const handleAddPattern = async (name: string): Promise<string> => {
-    await addPattern(name);
+    const added = await createPattern(name);
     const names = await listPatterns();
     setPatterns(names);
-    return name.normalize('NFC').trim();
+    return added;
   };
 
   const handleAddColor = async (name: string): Promise<string> => {
-    await addColor(name);
+    const added = await createColor(name);
     const names = await listColors();
     setColors(names);
-    return name.normalize('NFC').trim();
+    return added;
   };
 
   const handleDeleteAlias = async (alias: SkuAliasRow) => {
@@ -1283,6 +1399,47 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
           />
         }
       />
+
+      {/* 409 VERSION_CONFLICT Banner */}
+      {conflictBanner && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-amber-950">
+                พบการแก้ไขพร้อมกัน (Version Conflict)
+              </p>
+              <p className="mt-0.5 text-xs text-amber-900">
+                รายการนี้ถูกแก้ไขโดย{' '}
+                <span className="font-semibold">
+                  {conflictBanner.updatedByName ?? 'ผู้ใช้อื่น'}
+                </span>{' '}
+                ก่อนที่คุณจะบันทึก กรุณาโหลดข้อมูลล่าสุดก่อนทำรายการใหม่
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleReloadLatest()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-amber-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reload Latest</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConflictBanner(null)}
+              className="shrink-0 text-xs font-medium text-amber-800 hover:text-amber-950"
+            >
+              ปิด
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Error / Status Alerts */}
       {errorMsg && (
@@ -1476,6 +1633,7 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
                           stockSkus={stockSkus}
                           patterns={patterns}
                           colors={colors}
+                          onQuickAddToggle={handleQuickAddToggle}
                           onAddPattern={handleAddPattern}
                           onAddColor={handleAddColor}
                           onAssign={handleAssignStockSku}
@@ -1484,6 +1642,11 @@ export function AttentionPage({ onResolved }: AttentionPageProps) {
                       ) : isMissingCost ? (
                         <MissingCostForm
                           row={row}
+                          productVersion={
+                            row.product_id !== null
+                              ? (productById.get(row.product_id)?.version ?? null)
+                              : null
+                          }
                           onSubmit={handleUpdateMissingCost}
                         />
                       ) : null}

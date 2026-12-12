@@ -1,59 +1,29 @@
 import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  createProduct,
-  createStockSku,
-  getDashboardSummary,
-  getProductByCodePattern,
-  getStockSkuById,
-  listCurrentStock,
-  listImportBatches,
-  listNeedsAttentionLines,
-  listSaleLinesByBatch,
-  listStockLedger,
+  ApiClientError,
+  SessionExpiredError,
+  VersionConflictError,
+  getMe,
+  onSessionExpired,
   recordStockMovement,
   updateProduct,
-} from '../../db';
+} from '../../api/client';
 import {
-  createSqliteTestDbClient,
-  type SqliteTestDbClient,
-} from '../../db/__tests__/sqliteTestClient';
-import {
+  MAX_IMPORT_LINES,
   assignLineToStockSku,
   commitMarketplaceImport,
-  exportBackupArchive,
-  pickAndExportBackup,
-  pickAndRestoreBackup,
-  pickXlsxFile,
+  exportJsonBackup,
   previewMarketplaceImport,
   quickAddProductSkuAndResolve,
-  reResolveAllUnresolvedLines,
+  readXlsxFile,
   removeStockSkuImage,
-  resizeImageToWebP,
+  resizeImageForUpload,
   resolveImageUrl,
-  restoreBackupArchive,
   rollbackImportBatch,
   updateProductCostAndResolve,
   uploadStockSkuImage,
 } from '../index';
-
-const dialogMocks = vi.hoisted(() => ({
-  open: vi.fn(),
-  save: vi.fn(),
-}));
-
-const fsMocks = vi.hoisted(() => ({
-  readFile: vi.fn(),
-}));
-
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: dialogMocks.open,
-  save: dialogMocks.save,
-}));
-
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  readFile: fsMocks.readFile,
-}));
 
 const SHOPEE_HEADERS = [
   'หมายเลขคำสั่งซื้อ',
@@ -64,28 +34,8 @@ const SHOPEE_HEADERS = [
   'ชื่อตัวเลือก',
   'จำนวน',
   'จำนวนที่ส่งคืน',
-];
-
-const TIKTOK_HEADERS = [
-  'Order ID',
-  'Order Status',
-  'Created Time',
-  'Product Name',
-  'Seller SKU',
-  'Variation',
-  'Quantity',
-  'Sku Quantity of return',
-];
-
-const TIKTOK_DESC_ROW = [
-  'Platform unique order ID',
-  'Order status',
-  'Created time',
-  'Product title',
-  'Seller SKU',
-  'Variation',
-  'Quantity',
-  'Returned quantity',
+  'ชื่อผู้รับ', // Buyer PII column — must be stripped client-side!
+  'หมายเลขโทรศัพท์', // Buyer PII column — must be stripped client-side!
 ];
 
 async function buildWorkbookBytes(
@@ -101,694 +51,150 @@ async function buildWorkbookBytes(
   return new Uint8Array(raw);
 }
 
-describe('src/services integration (node:sqlite + ExcelJS)', () => {
-  let db: SqliteTestDbClient;
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('Cloud API client & services unit tests', () => {
+  const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    db = createSqliteTestDbClient();
-    dialogMocks.open.mockReset();
-    dialogMocks.save.mockReset();
-    fsMocks.readFile.mockReset();
+    vi.restoreAllMocks();
   });
 
   afterEach(() => {
-    db.close();
+    globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
-    delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
-      .__TAURI_INTERNALS__;
     delete (globalThis as unknown as { createImageBitmap?: unknown })
       .createImageBitmap;
   });
 
-  describe('A5: Idempotent Re-import & Manual Override Preservation', () => {
-    it('updates cancelled/returned orders in place, keeps COGS & v_current_stock accurate, and preserves manual_override = 1', async () => {
-      const p3941 = await createProduct(
-        {
-          product_code: '3941',
-          pattern: 'ช้าง',
-          name: 'กางเกงช้าง',
-          unit_cost: 80,
-          sale_price: 199,
-        },
-        db,
-      );
-      const p3734 = await createProduct(
-        {
-          product_code: '3734',
-          pattern: 'ดอก',
-          name: 'กางเกงดอก',
-          unit_cost: 120,
-          sale_price: 259,
-        },
-        db,
-      );
-      const sku3941Black = await createStockSku(
-        { product_id: p3941.id, color: 'ดำ' },
-        db,
-      );
-      const sku3734Red = await createStockSku(
-        { product_id: p3734.id, color: 'แดง' },
-        db,
-      );
+  describe('src/api/client.ts', () => {
+    it('detects opaqueredirect, invokes onSessionExpired listeners, and throws SessionExpiredError', async () => {
+      const listener = vi.fn();
+      const unsubscribe = onSessionExpired(listener);
 
-      await recordStockMovement(
-        {
-          stock_sku_id: sku3941Black.id,
-          movement_type: 'ยกมา',
-          quantity: 30,
-          occurred_at: '2026-05-01T00:00:00',
-        },
-        db,
-      );
-      await recordStockMovement(
-        {
-          stock_sku_id: sku3734Red.id,
-          movement_type: 'ยกมา',
-          quantity: 15,
-          occurred_at: '2026-05-01T00:00:00',
-        },
-        db,
-      );
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(init?.redirect).toBe('manual');
+        expect(init?.credentials).toBe('same-origin');
+        return {
+          type: 'opaqueredirect',
+          status: 0,
+          ok: false,
+        } as unknown as Response;
+      });
+      globalThis.fetch = fetchMock as typeof fetch;
 
-      // Batch 1: Shopee export with 2 standardized SKUs + 1 blank SKU needing manual override
-      const batch1Bytes = await buildWorkbookBytes('orders', [
-        SHOPEE_HEADERS,
-        [
-          'SP-1001',
-          'สำเร็จแล้ว',
-          '2026-05-05 10:00',
-          'กางเกงช้าง',
-          '3941-ช้าง-ดำ',
-          'ดำ',
-          2,
-          0,
-        ],
-        [
-          'SP-1002',
-          'ผู้ซื้อได้รับสินค้าแล้ว โปรดทราบว่าผู้ซื้อสามารถยื่นคำขอคืนเงิน/คืนสินค้าได้จนถึง 2026-05-20',
-          '2026-05-06 11:00',
-          'กางเกงช้าง',
-          '3941-ช้าง-ดำ',
-          'ดำ',
-          3,
-          0,
-        ],
-        [
-          'SP-1003',
-          'ที่ต้องจัดส่ง',
-          '2026-05-07 12:00',
-          'สินค้าพิเศษ',
-          '',
-          'สีพิเศษ-แดงสด',
-          1,
-          0,
-        ],
-      ]);
-
-      const preview1 = await previewMarketplaceImport(
-        {
-          channel: 'Shopee',
-          buffer: batch1Bytes,
-          filename: 'shopee_may_1.xlsx',
-          periodLabel: '2026-05',
-          affectsStock: true,
-        },
-        db,
-      );
-      expect(preview1.totalRows).toBe(3);
-      expect(preview1.issueCounts.unmatched_sku).toBe(1);
-      expect(preview1.issueCounts.missing_cost).toBe(0);
-
-      const res1 = await commitMarketplaceImport(preview1, db);
-      expect(res1.inserted_count).toBe(3);
-      expect(res1.updated_count).toBe(0);
-
-      // Manually resolve SP-1003 atomically (sets manual_override = 1)
-      const linesAfterB1 = await listSaleLinesByBatch(res1.batch_id, db);
-      const sp1003 = linesAfterB1.find((l) => l.order_id === 'SP-1003')!;
-      await assignLineToStockSku(
-        { lineId: sp1003.id, stockSkuId: sku3734Red.id, saveSkuAlias: false },
-        db,
-      );
-
-      // Verify initial COGS & stock:
-      // 3941-ช้าง-ดำ: 30 - (2 + 3) = 25; 3734-ดอก-แดง: 15 - 1 = 14
-      // COGS = 5*80 + 1*120 = 520
-      let summary = await getDashboardSummary({}, db);
-      expect(summary.net_units_sold).toBe(6);
-      expect(summary.total_cogs).toBe(520);
-
-      let stocks = await listCurrentStock(db);
-      expect(
-        stocks.find((s) => s.stock_sku_id === sku3941Black.id)?.current_stock,
-      ).toBe(25);
-      expect(
-        stocks.find((s) => s.stock_sku_id === sku3734Red.id)?.current_stock,
-      ).toBe(14);
-
-      // Batch 2: Overlapping Shopee export where:
-      // - SP-1001 becomes 'ยกเลิกแล้ว' (net 2 -> 0)
-      // - SP-1002 gains returned_qty = 1 (net 3 -> 2)
-      // - SP-1003 still has blank Seller SKU (must NOT overwrite manual_override = 1!)
-      const batch2Bytes = await buildWorkbookBytes('orders', [
-        SHOPEE_HEADERS,
-        [
-          'SP-1001',
-          'ยกเลิกแล้ว',
-          '2026-05-05 10:00',
-          'กางเกงช้าง',
-          '3941-ช้าง-ดำ',
-          'ดำ',
-          2,
-          0,
-        ],
-        [
-          'SP-1002',
-          'สำเร็จแล้ว',
-          '2026-05-06 11:00',
-          'กางเกงช้าง',
-          '3941-ช้าง-ดำ',
-          'ดำ',
-          3,
-          1,
-        ],
-        [
-          'SP-1003',
-          'สำเร็จแล้ว',
-          '2026-05-07 12:00',
-          'สินค้าพิเศษ',
-          '',
-          'สีพิเศษ-แดงสด',
-          1,
-          0,
-        ],
-      ]);
-
-      const preview2 = await previewMarketplaceImport(
-        {
-          channel: 'Shopee',
-          buffer: batch2Bytes,
-          filename: 'shopee_may_2.xlsx',
-          periodLabel: '2026-05',
-          affectsStock: true,
-        },
-        db,
-      );
-      const res2 = await commitMarketplaceImport(preview2, db);
-      expect(res2.inserted_count).toBe(0);
-      expect(res2.updated_count).toBe(3);
-
-      // Verify zero duplicate sale_lines
-      const totalLinesRows = await db.select<{ cnt: number }>(
-        'SELECT COUNT(*) AS cnt FROM sale_lines',
-      );
-      expect(totalLinesRows[0].cnt).toBe(3);
-
-      // Verify SP-1003 preserved manual_override = 1
-      const linesAfterB2 = await listSaleLinesByBatch(res2.batch_id, db);
-      const sp1003After = linesAfterB2.find((l) => l.order_id === 'SP-1003')!;
-      expect(sp1003After.product_id).toBe(p3734.id);
-      expect(sp1003After.stock_sku_id).toBe(sku3734Red.id);
-      expect(sp1003After.unit_cost_snapshot).toBe(120);
-      expect(sp1003After.manual_override).toBe(1);
-
-      // Verify updated COGS & v_current_stock:
-      // 3941-ช้าง-ดำ: 30 - (0 + 2) = 28; 3734-ดอก-แดง: 15 - 1 = 14
-      // COGS = 2*80 + 1*120 = 280
-      summary = await getDashboardSummary({}, db);
-      expect(summary.net_units_sold).toBe(3);
-      expect(summary.total_cogs).toBe(280);
-
-      stocks = await listCurrentStock(db);
-      expect(
-        stocks.find((s) => s.stock_sku_id === sku3941Black.id)?.current_stock,
-      ).toBe(28);
-      expect(
-        stocks.find((s) => s.stock_sku_id === sku3734Red.id)?.current_stock,
-      ).toBe(14);
-    });
-  });
-
-  describe('A6: attentionService strict matching, SKU Alias, quick-add SKU, cost backfill & immutable snapshots', () => {
-    it('resolves unmatched_sku via quickAddProductSkuAndResolve and assignLineToStockSku (with SKU Alias), resolves missing_cost via updateProductCostAndResolve, and keeps unit_cost_snapshot immutable', async () => {
-      const pKnown = await createProduct(
-        {
-          product_code: '3941',
-          pattern: 'ช้าง',
-          name: 'กางเกงช้าง',
-          unit_cost: 75,
-          sale_price: 199,
-        },
-        db,
-      );
-      const skuKnownNavy = await createStockSku(
-        { product_id: pKnown.id, color: 'น้ำเงิน' },
-        db,
-      );
-
-      const pNoCost = await createProduct(
-        {
-          product_code: '3839',
-          pattern: '(none)',
-          name: 'กางเกงพื้น',
-          unit_cost: null,
-          sale_price: 150,
-        },
-        db,
-      );
-      await createStockSku({ product_id: pNoCost.id, color: 'ดำ' }, db);
-
-      // Import Shopee batch with:
-      // - ATT-1: standardized SKU '4001-ริ้ว-ขาว' not in catalog yet -> unmatched_sku
-      // - ATT-2 & ATT-3: legacy non-standard SKU 'SPECIAL-EL' -> unmatched_sku (2 sibling lines)
-      // - ATT-4: standardized SKU '3839-ดำ' exists, but pNoCost has NULL unit_cost -> missing_cost
-      const bytes = await buildWorkbookBytes('orders', [
-        SHOPEE_HEADERS,
-        [
-          'ATT-1',
-          'สำเร็จแล้ว',
-          '2026-05-10 10:00',
-          'กางเกงริ้ว',
-          '4001-ริ้ว-ขาว',
-          'ขาว',
-          2,
-          0,
-        ],
-        [
-          'ATT-2',
-          'สำเร็จแล้ว',
-          '2026-05-10 11:00',
-          'ช้างรุ่นพิเศษ',
-          'SPECIAL-EL',
-          'สีมิดไนท์',
-          3,
-          0,
-        ],
-        [
-          'ATT-3',
-          'สำเร็จแล้ว',
-          '2026-05-10 12:00',
-          'ช้างรุ่นพิเศษ',
-          'SPECIAL-EL',
-          'สีมิดไนท์',
-          1,
-          0,
-        ],
-        [
-          'ATT-4',
-          'สำเร็จแล้ว',
-          '2026-05-10 13:00',
-          'กางเกงพื้น',
-          '3839-ดำ',
-          'ดำ',
-          2,
-          0,
-        ],
-      ]);
-
-      const preview = await previewMarketplaceImport(
-        {
-          channel: 'Shopee',
-          buffer: bytes,
-          filename: 'attention.xlsx',
-          periodLabel: '2026-05',
-          affectsStock: true,
-        },
-        db,
-      );
-      expect(preview.issueCounts.unmatched_sku).toBe(3);
-      expect(preview.issueCounts.missing_cost).toBe(1);
-
-      const batch = await commitMarketplaceImport(preview, db);
-      expect(await listNeedsAttentionLines(undefined, db)).toHaveLength(4);
-
-      // 1. quickAddProductSkuAndResolve creates 4001-ริ้ว-ขาว (cost 95) -> auto-resolves ATT-1!
-      const quickRes = await quickAddProductSkuAndResolve(
-        {
-          product_code: '4001',
-          pattern: 'ริ้ว',
-          name: 'กางเกงริ้ว',
-          color: 'ขาว',
-          unit_cost: 95,
-          sale_price: 220,
-        },
-        db,
-      );
-      expect(quickRes.createdProduct).toBe(true);
-      expect(quickRes.createdStockSku).toBe(true);
-      expect(quickRes.stockSku.sku_code).toBe('4001-ริ้ว-ขาว');
-      expect(quickRes.rematch.skuUpdatedCount).toBe(1);
-
-      const att1 = (await listSaleLinesByBatch(batch.batch_id, db)).find(
-        (l) => l.order_id === 'ATT-1',
-      )!;
-      expect(att1.stock_sku_id).toBe(quickRes.stockSku.id);
-      expect(att1.unit_cost_snapshot).toBe(95);
-
-      // 2. assignLineToStockSku with saveSkuAlias=true resolves ATT-2 AND sibling ATT-3 via SKU Alias!
-      const att2 = (await listSaleLinesByBatch(batch.batch_id, db)).find(
-        (l) => l.order_id === 'ATT-2',
-      )!;
-      const assignRes = await assignLineToStockSku(
-        {
-          lineId: att2.id,
-          stockSkuId: skuKnownNavy.id,
-          saveSkuAlias: true,
-          sellerSkuRaw: 'SPECIAL-EL',
-          productNameRaw: 'ช้างรุ่นพิเศษ',
-          channelScope: 'Shopee',
-        },
-        db,
-      );
-      expect(assignRes.savedAlias?.stock_sku_id).toBe(skuKnownNavy.id);
-      expect(assignRes.rematch.skuUpdatedCount).toBe(1); // ATT-3 matched!
-      expect(await listNeedsAttentionLines('unmatched_sku', db)).toHaveLength(0);
-
-      // 3. updateProductCostAndResolve fills unit_cost on pNoCost -> resolves ATT-4!
-      const costRes = await updateProductCostAndResolve(
-        { productId: pNoCost.id, unit_cost: 60 },
-        db,
-      );
-      expect(costRes.product.unit_cost).toBe(60);
-      expect(costRes.costSyncedCount).toBe(1);
-      expect(await listNeedsAttentionLines(undefined, db)).toHaveLength(0);
-
-      // Stock reflects deductions (-4 for 3941-ช้าง-น้ำเงิน)
-      const stocks = await listCurrentStock(db);
-      expect(
-        stocks.find((s) => s.stock_sku_id === skuKnownNavy.id)?.current_stock,
-      ).toBe(-4);
-
-      // 4. unit_cost_snapshot immutability: edit pKnown.unit_cost from 75 -> 150
-      await updateProduct(pKnown.id, { unit_cost: 150 }, db);
-      const refreshedProduct = await getProductByCodePattern('3941', 'ช้าง', db);
-      expect(refreshedProduct?.unit_cost).toBe(150);
-
-      // Historical COGS: ATT-1 (2*95=190) + ATT-2&3 (4*75=300) + ATT-4 (2*60=120) = 610
-      const summaryBeforeNewImport = await getDashboardSummary({}, db);
-      expect(summaryBeforeNewImport.total_cogs).toBe(610);
-
-      // Newly imported standardized SKU line picks up new unit_cost = 150 while old lines keep 75
-      const newBytes = await buildWorkbookBytes('orders', [
-        SHOPEE_HEADERS,
-        [
-          'ATT-5',
-          'สำเร็จแล้ว',
-          '2026-05-11 09:00',
-          'กางเกงช้าง',
-          '3941-ช้าง-น้ำเงิน',
-          'น้ำเงิน',
-          1,
-          0,
-        ],
-      ]);
-      const newPreview = await previewMarketplaceImport(
-        {
-          channel: 'Shopee',
-          buffer: newBytes,
-          filename: 'new_cost.xlsx',
-          periodLabel: '2026-05',
-          affectsStock: true,
-        },
-        db,
-      );
-      await commitMarketplaceImport(newPreview, db);
-
-      const summaryAfterNewImport = await getDashboardSummary({}, db);
-      expect(summaryAfterNewImport.total_cogs).toBe(610 + 150);
+      try {
+        await expect(getMe()).rejects.toBeInstanceOf(SessionExpiredError);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener.mock.calls[0]?.[0]).toMatchObject({
+          reason: 'opaqueredirect',
+          status: 0,
+        });
+      } finally {
+        unsubscribe();
+      }
     });
 
-    it('skips non-marketplace channel rows cleanly during reResolveAllUnresolvedLines while resolving Shopee/TikTok lines', async () => {
-      const product = await createProduct(
-        {
-          product_code: '3941',
-          pattern: 'ช้าง',
-          name: 'กางเกงช้าง',
-          unit_cost: 80,
-          sale_price: 199,
-        },
-        db,
-      );
-      const skuBlack = await createStockSku(
-        { product_id: product.id, color: 'ดำ' },
-        db,
-      );
+    it('detects 401 Unauthorized, invokes onSessionExpired listeners, and throws SessionExpiredError', async () => {
+      const listener = vi.fn();
+      const unsubscribe = onSessionExpired(listener);
 
-      // Insert an unresolved non-marketplace (Facebook) sale line directly
-      const fbBatch = await db.importBatchTx({
-        channel: 'Facebook',
-        period_label: '2026-05',
-        affects_stock: false,
-        lines: [
+      globalThis.fetch = vi.fn(async () =>
+        jsonResponse({ code: 'UNAUTHORIZED', error: 'Expired JWT' }, 401),
+      ) as typeof fetch;
+
+      try {
+        await expect(getMe()).rejects.toMatchObject({
+          name: 'SessionExpiredError',
+          reason: 'unauthorized',
+          status: 401,
+        });
+        expect(listener).toHaveBeenCalledTimes(1);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it('parses 409 VERSION_CONFLICT into VersionConflictError with latest and updatedByName', async () => {
+      const latestProduct = {
+        id: 1,
+        product_code: '3941',
+        pattern: 'ช้าง',
+        name: 'กางเกงช้าง',
+        unit_cost: 95,
+        sale_price: 220,
+        status: 'active',
+        note: '',
+        version: 4,
+        created_by: 1,
+        updated_by: 2,
+        created_at: '2026-05-01T00:00:00Z',
+        updated_at: '2026-05-02T00:00:00Z',
+      };
+
+      globalThis.fetch = vi.fn(async () =>
+        jsonResponse(
           {
-            order_id: 'FB-9001',
-            line_key: 'fb-line-1',
-            order_date: '2026-05-12',
-            order_status_raw: 'สำเร็จแล้ว',
-            is_cancelled: 0,
-            seller_sku_raw: '3941-ช้าง-ดำ',
-            product_name_raw: 'กางเกงช้าง',
-            variation_raw: 'ดำ',
-            quantity: 1,
-            returned_qty: 0,
-            net_quantity: 1,
-            product_id: null,
-            stock_sku_id: null,
-            unit_cost_snapshot: null,
+            code: 'VERSION_CONFLICT',
+            error: 'Stale version',
+            latest: latestProduct,
+            updatedByName: 'Somchai',
           },
-        ],
-      });
+          409,
+        ),
+      ) as typeof fetch;
 
-      // Insert an unresolved Shopee sale line that can be auto-matched
-      const spBatch = await db.importBatchTx({
-        channel: 'Shopee',
-        period_label: '2026-05',
-        affects_stock: true,
-        lines: [
+      let caught: unknown;
+      try {
+        await updateProduct(1, { version: 3, sale_price: 250 });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(VersionConflictError);
+      const conflictErr = caught as VersionConflictError<typeof latestProduct>;
+      expect(conflictErr.status).toBe(409);
+      expect(conflictErr.code).toBe('VERSION_CONFLICT');
+      expect(conflictErr.updatedByName).toBe('Somchai');
+      expect(conflictErr.latest).toEqual(latestProduct);
+    });
+
+    it('parses 409 DUPLICATE_OPENING_BALANCE into typed ApiClientError', async () => {
+      globalThis.fetch = vi.fn(async () =>
+        jsonResponse(
           {
-            order_id: 'SP-9001',
-            line_key: 'sp-line-1',
-            order_date: '2026-05-12',
-            order_status_raw: 'สำเร็จแล้ว',
-            is_cancelled: 0,
-            seller_sku_raw: '3941-ช้าง-ดำ',
-            product_name_raw: 'กางเกงช้าง',
-            variation_raw: 'ดำ',
-            quantity: 2,
-            returned_qty: 0,
-            net_quantity: 2,
-            product_id: null,
-            stock_sku_id: null,
-            unit_cost_snapshot: null,
+            code: 'DUPLICATE_OPENING_BALANCE',
+            error: 'Duplicate opening balance on 2026-05-01',
           },
-        ],
-      });
+          409,
+        ),
+      ) as typeof fetch;
 
-      const rematch = await reResolveAllUnresolvedLines(db);
-      expect(rematch.scannedCount).toBe(2);
-      expect(rematch.skuUpdatedCount).toBe(1);
-
-      const fbLines = await listSaleLinesByBatch(fbBatch.batch_id, db);
-      expect(fbLines[0].stock_sku_id).toBeNull();
-
-      const spLines = await listSaleLinesByBatch(spBatch.batch_id, db);
-      expect(spLines[0].stock_sku_id).toBe(skuBlack.id);
-      expect(spLines[0].unit_cost_snapshot).toBe(80);
-    });
-  });
-
-  describe('A8 & Dashboard: affects_stock = false, rollbackImportBatch, and Shopee + TikTok + Facebook summary', () => {
-    it('isolates affects_stock = false from v_current_stock, rolls back batches cleanly, and aggregates Shopee + TikTok + Facebook', async () => {
-      const product = await createProduct(
-        {
-          product_code: '3941',
-          pattern: 'ช้าง',
-          name: 'กางเกงช้าง',
-          unit_cost: 80,
-          sale_price: 200,
-        },
-        db,
-      );
-      const skuWhite = await createStockSku(
-        { product_id: product.id, color: 'ขาว' },
-        db,
-      );
-
-      // Opening count on May 1 = 50
-      await recordStockMovement(
-        {
-          stock_sku_id: skuWhite.id,
+      let caught: unknown;
+      try {
+        await recordStockMovement({
+          stock_sku_id: 10,
           movement_type: 'ยกมา',
-          quantity: 50,
-          occurred_at: '2026-05-01T00:00:00',
-        },
-        db,
-      );
+          quantity: 20,
+          occurred_at: '2026-05-01',
+        });
+      } catch (err) {
+        caught = err;
+      }
 
-      // 1. Historical Shopee batch with affects_stock = false (must NOT alter stock!)
-      const histBytes = await buildWorkbookBytes('orders', [
-        SHOPEE_HEADERS,
-        [
-          'HIST-SP-1',
-          'สำเร็จแล้ว',
-          '2026-05-02 10:00',
-          'กางเกงช้าง',
-          '3941-ช้าง-ขาว',
-          'ขาว',
-          10,
-          0,
-        ],
-      ]);
-      const histPreview = await previewMarketplaceImport(
-        {
-          channel: 'Shopee',
-          buffer: histBytes,
-          filename: 'hist_shopee.xlsx',
-          periodLabel: '2026-04',
-          affectsStock: false,
-        },
-        db,
-      );
-      await commitMarketplaceImport(histPreview, db);
-
-      expect((await listCurrentStock(db))[0].current_stock).toBe(50);
-      expect(await listStockLedger(skuWhite.id, 50, db)).toHaveLength(1); // only ยกมา
-
-      // 2. Active TikTok batch (OrderSKUList with row 2 description) affects_stock = true
-      const ttBytes = await buildWorkbookBytes('OrderSKUList', [
-        TIKTOK_HEADERS,
-        TIKTOK_DESC_ROW,
-        [
-          'TT-2001',
-          'Completed',
-          '05/05/2026 14:30:00',
-          'Elephant Pants',
-          '3941-ช้าง-ขาว',
-          'ขาว',
-          5,
-          1,
-        ],
-      ]);
-      const ttPreview = await previewMarketplaceImport(
-        {
-          channel: 'TikTok',
-          buffer: ttBytes,
-          filename: 'tiktok_may.xlsx',
-          periodLabel: '2026-05',
-          affectsStock: true,
-        },
-        db,
-      );
-      expect(ttPreview.totalRows).toBe(1);
-      const ttBatch = await commitMarketplaceImport(ttPreview, db);
-
-      // 3. Manual Facebook 'ขาย' movement = 3 units
-      await recordStockMovement(
-        {
-          stock_sku_id: skuWhite.id,
-          movement_type: 'ขาย',
-          quantity: 3,
-          channel: 'Facebook',
-          occurred_at: '2026-05-06T16:00:00',
-          note: 'FB Live order',
-        },
-        db,
-      );
-
-      // Current stock = 50 - 4(TikTok) - 3(Facebook) = 43
-      expect((await listCurrentStock(db))[0].current_stock).toBe(43);
-
-      // Dashboard includes all three channels + by_period
-      let summary = await getDashboardSummary({ granularity: 'day' }, db);
-      expect(summary.net_units_sold).toBe(17);
-      expect(summary.total_cogs).toBe(1360);
-      expect(summary.total_estimated_revenue).toBe(3400);
-      expect(summary.by_period).toHaveLength(3);
-      expect(summary.by_product).toHaveLength(1);
-      expect(summary.by_product[0]).toMatchObject({
-        product_id: product.id,
-        net_units_sold: 17,
-        cogs: 1360,
-        estimated_revenue: 3400,
-      });
-      expect(summary.by_channel.map((c) => c.channel)).toEqual([
-        'Facebook',
-        'Shopee',
-        'TikTok',
-      ]);
-
-      // 4. Rollback TikTok batch cleanly deletes its sale_lines and restores stock to 47
-      await rollbackImportBatch(ttBatch.batch_id, db);
-      expect(await listSaleLinesByBatch(ttBatch.batch_id, db)).toHaveLength(0);
-      expect(
-        (await listImportBatches(db)).find((b) => b.id === ttBatch.batch_id),
-      ).toBeUndefined();
-      expect((await listCurrentStock(db))[0].current_stock).toBe(47);
-
-      summary = await getDashboardSummary({}, db);
-      expect(summary.net_units_sold).toBe(13);
-      expect(summary.total_cogs).toBe(1040);
-      expect(summary.total_estimated_revenue).toBe(2600);
+      expect(caught).toBeInstanceOf(ApiClientError);
+      expect((caught as ApiClientError).code).toBe('DUPLICATE_OPENING_BALANCE');
+      expect((caught as ApiClientError).status).toBe(409);
     });
   });
 
-  describe('A11: backupService & imageService contracts', () => {
-    it('validates and delegates exportBackupArchive, restoreBackupArchive, and picker helpers', async () => {
-      await expect(exportBackupArchive('   ', db)).rejects.toThrow(/required/i);
-      await expect(restoreBackupArchive('', db)).rejects.toThrow(/required/i);
-
-      const exported = await exportBackupArchive(
-        ' /tmp/p2p-backup.zip ',
-        db,
-      );
-      expect(exported.dest_zip_path).toBe('/tmp/p2p-backup.zip');
-      expect(exported.manifest.schema_version).toBe(2);
-      expect(db.spies.backupZipCalls).toEqual(['/tmp/p2p-backup.zip']);
-
-      const restored = await restoreBackupArchive(
-        ' /tmp/p2p-backup.zip ',
-        db,
-      );
-      expect(restored.manifest.schema_version).toBe(2);
-      expect(db.spies.restoreZipCalls).toEqual(['/tmp/p2p-backup.zip']);
-
-      // Dialog cancel returns null
-      dialogMocks.save.mockResolvedValueOnce(null);
-      expect(await pickAndExportBackup(db)).toBeNull();
-
-      dialogMocks.open.mockResolvedValueOnce(null);
-      expect(await pickAndRestoreBackup(db)).toBeNull();
-
-      // Dialog selection triggers backup/restore/xlsx read
-      dialogMocks.save.mockResolvedValueOnce('/Users/test/backup.zip');
-      const pickedExport = await pickAndExportBackup(db);
-      expect(pickedExport?.dest_zip_path).toBe('/Users/test/backup.zip');
-
-      dialogMocks.open.mockResolvedValueOnce('/Users/test/restore.zip');
-      const pickedRestore = await pickAndRestoreBackup(db);
-      expect(pickedRestore?.manifest.schema_version).toBe(2);
-
-      dialogMocks.open.mockResolvedValueOnce('/Users/test/orders_may.xlsx');
-      fsMocks.readFile.mockResolvedValueOnce(new Uint8Array([1, 2, 3]));
-      const pickedXlsx = await pickXlsxFile();
-      expect(pickedXlsx).toEqual({
-        path: '/Users/test/orders_may.xlsx',
-        filename: 'orders_may.xlsx',
-        buffer: new Uint8Array([1, 2, 3]),
-      });
-    });
-
-    it('resizes images to WebP capped at 1024px, uploads/removes SKU images, and resolves Tauri asset URLs safely', async () => {
-      const product = await createProduct(
-        { product_code: '3941', pattern: 'ช้าง', unit_cost: 80 },
-        db,
-      );
-      const sku = await createStockSku(
-        { product_id: product.id, color: 'ดำ' },
-        db,
-      );
-
-      // Mock createImageBitmap + canvas 2D context & toBlob in jsdom
+  describe('imageService (Canvas WebP + Safari JPEG fallback + R2 API)', () => {
+    function setupCanvasMock(toBlobImpl: (type?: string) => Blob) {
       const closeSpy = vi.fn();
       (
         globalThis as unknown as {
@@ -801,72 +207,423 @@ describe('src/services integration (node:sqlite + ExcelJS)', () => {
       })) as unknown as (blob: Blob) => Promise<ImageBitmap>;
 
       const drawImageSpy = vi.fn();
-      const origCreateElement = document.createElement.bind(document);
-      let capturedWidth = 0;
-      let capturedHeight = 0;
+      const toBlobCalls: Array<{ type?: string; quality?: number }> = [];
+      let createdCanvasWidth = 0;
+      let createdCanvasHeight = 0;
 
-      vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
-        const el = origCreateElement(tagName);
+      const origCreateElement = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation(((
+        tagName: string,
+      ) => {
         if (tagName.toLowerCase() === 'canvas') {
-          const canvas = el as HTMLCanvasElement;
-          vi.spyOn(canvas, 'getContext').mockReturnValue({
-            drawImage: drawImageSpy,
-          } as unknown as CanvasRenderingContext2D);
-          vi.spyOn(canvas, 'toBlob').mockImplementation((cb, type) => {
-            capturedWidth = canvas.width;
-            capturedHeight = canvas.height;
-            expect(type).toBe('image/webp');
-            cb(
-              new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46])], {
-                type: 'image/webp',
-              }),
-            );
+          const fakeCanvas = {
+            get width() {
+              return createdCanvasWidth;
+            },
+            set width(val: number) {
+              createdCanvasWidth = val;
+            },
+            get height() {
+              return createdCanvasHeight;
+            },
+            set height(val: number) {
+              createdCanvasHeight = val;
+            },
+            getContext: () => ({ drawImage: drawImageSpy }),
+            toBlob: (
+              cb: BlobCallback,
+              type?: string,
+              quality?: number,
+            ) => {
+              toBlobCalls.push({ type, quality });
+              cb(toBlobImpl(type));
+            },
+          };
+          return fakeCanvas as unknown as HTMLCanvasElement;
+        }
+        return origCreateElement(tagName);
+      }) as typeof document.createElement);
+
+      return {
+        closeSpy,
+        drawImageSpy,
+        toBlobCalls,
+        getDimensions: () => ({
+          width: createdCanvasWidth,
+          height: createdCanvasHeight,
+        }),
+      };
+    }
+
+    it('resizes longest side to 1024px as WebP and uploads multipart/form-data with version', async () => {
+      const canvasMock = setupCanvasMock(
+        () => new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46])], { type: 'image/webp' }),
+      );
+
+      let capturedUrl = '';
+      let capturedMethod = '';
+      let capturedFormData: FormData | null = null;
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        capturedUrl = String(input);
+        capturedMethod = init?.method ?? 'GET';
+        capturedFormData = init?.body instanceof FormData ? init.body : null;
+        return jsonResponse({
+          sku: {
+            id: 42,
+            product_id: 1,
+            color: 'ดำ',
+            sku_code: '3941-ช้าง-ดำ',
+            sku_code_norm: '3941-ช้าง-ดำ',
+            is_custom_sku: 0,
+            image_rel_path: 'skus/42/uuid-1.webp',
+            low_stock_threshold: 5,
+            status: 'active',
+            note: '',
+            version: 2,
+            created_by: 1,
+            updated_by: 1,
+            created_at: '2026-05-01T00:00:00Z',
+            updated_at: '2026-05-01T00:00:00Z',
+          },
+          image_rel_path: 'skus/42/uuid-1.webp',
+        });
+      }) as typeof fetch;
+
+      const uploaded = await uploadStockSkuImage(
+        42,
+        new Blob(['fake'], { type: 'image/png' }),
+        1,
+      );
+
+      expect(canvasMock.getDimensions()).toEqual({ width: 1024, height: 512 });
+      expect(canvasMock.toBlobCalls).toEqual([{ type: 'image/webp', quality: 0.85 }]);
+      expect(canvasMock.closeSpy).toHaveBeenCalledTimes(1);
+      expect(capturedUrl).toBe('/api/stock-skus/42/image');
+      expect(capturedMethod).toBe('POST');
+      expect(capturedFormData).not.toBeNull();
+      expect(capturedFormData!.get('version')).toBe('1');
+      expect(capturedFormData!.get('file')).toBeInstanceOf(File);
+      expect((capturedFormData!.get('file') as File).name).toBe('sku-42.webp');
+      expect(uploaded.relPath).toBe('skus/42/uuid-1.webp');
+      expect(uploaded.stockSku.version).toBe(2);
+    });
+
+    it('falls back to image/jpeg (0.85) when Safari canvas.toBlob produces image/png for WebP', async () => {
+      const canvasMock = setupCanvasMock((type) => {
+        if (type === 'image/webp') {
+          // Simulate iOS Safari returning image/png when image/webp encoding is unsupported
+          return new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], {
+            type: 'image/png',
           });
         }
-        return el;
+        return new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], {
+          type: 'image/jpeg',
+        });
       });
 
-      const sourceBlob = new Blob([new Uint8Array([1, 2, 3, 4])], {
-        type: 'image/png',
-      });
+      const encoded = await resizeImageForUpload(
+        new Blob(['safari-photo'], { type: 'image/jpeg' }),
+      );
 
-      const webpBytes = await resizeImageToWebP(sourceBlob, 1024, 0.85);
-      expect(webpBytes).toEqual(new Uint8Array([0x52, 0x49, 0x46, 0x46]));
-      expect(capturedWidth).toBe(1024);
-      expect(capturedHeight).toBe(512);
-      expect(closeSpy).toHaveBeenCalled();
+      expect(canvasMock.toBlobCalls).toEqual([
+        { type: 'image/webp', quality: 0.85 },
+        { type: 'image/jpeg', quality: 0.85 },
+      ]);
+      expect(encoded.contentType).toBe('image/jpeg');
+      expect(encoded.ext).toBe('jpg');
+      expect(encoded.blob.type).toBe('image/jpeg');
+    });
 
-      const uploaded = await uploadStockSkuImage(sku.id, sourceBlob, db);
-      expect(uploaded.relPath).toBe(`images/sku_${sku.id}.webp`);
-      expect(uploaded.stockSku.image_rel_path).toBe(`images/sku_${sku.id}.webp`);
-      expect(db.spies.savedImages.has(uploaded.relPath)).toBe(true);
+    it('deletes SKU image via DELETE /api/stock-skus/:id/image?version=<n> and resolves /api/images URLs', async () => {
+      const fetchMock = vi.fn(async () =>
+        jsonResponse({
+          sku: {
+            id: 42,
+            product_id: 1,
+            color: 'ดำ',
+            sku_code: '3941-ช้าง-ดำ',
+            sku_code_norm: '3941-ช้าง-ดำ',
+            is_custom_sku: 0,
+            image_rel_path: null,
+            low_stock_threshold: 5,
+            status: 'active',
+            note: '',
+            version: 3,
+            created_by: 1,
+            updated_by: 1,
+            created_at: '2026-05-01T00:00:00Z',
+            updated_at: '2026-05-01T00:00:00Z',
+          },
+        }),
+      );
+      globalThis.fetch = fetchMock as typeof fetch;
 
-      // Outside Tauri -> resolveImageUrl returns null safely
-      expect(resolveImageUrl(uploaded.relPath, '/mock/appData')).toBeNull();
-      expect(resolveImageUrl(null, '/mock/appData')).toBeNull();
-      expect(resolveImageUrl(uploaded.relPath, '   ')).toBeNull();
+      const updated = await removeStockSkuImage(42, 2);
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/stock-skus/42/image?version=2',
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+      expect(updated.image_rel_path).toBeNull();
 
-      // Inside Tauri -> delegates to window.__TAURI_INTERNALS__.convertFileSrc
-      (
-        window as unknown as {
-          __TAURI_INTERNALS__: { convertFileSrc: (path: string) => string };
+      expect(resolveImageUrl('skus/42/abc.webp')).toBe('/api/images/skus/42/abc.webp');
+      expect(resolveImageUrl('/skus/42/abc.jpg')).toBe('/api/images/skus/42/abc.jpg');
+      expect(resolveImageUrl(null)).toBeNull();
+      expect(resolveImageUrl('   ')).toBeNull();
+    });
+  });
+
+  describe('importService (Zero-PII client parse + 2,500-line cap + API commit/rollback)', () => {
+    it('strips buyer PII locally and posts only whitelisted RawSaleLine[] to preview & commit endpoints', async () => {
+      const bytes = await buildWorkbookBytes('orders', [
+        SHOPEE_HEADERS,
+        [
+          'SP-1001',
+          'สำเร็จแล้ว',
+          '2026-05-05 10:00',
+          'กางเกงช้าง',
+          '3941-ช้าง-ดำ',
+          'ดำ',
+          2,
+          0,
+          'สมชาย ใจดี', // PII
+          '081-234-5678', // PII
+        ],
+      ]);
+
+      const requests: Array<{ url: string; method: string; body: unknown }> = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const body =
+          typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        requests.push({ url, method, body });
+
+        if (url === '/api/imports/preview') {
+          return jsonResponse({
+            channel: 'Shopee',
+            periodLabel: '2026-05',
+            filename: 'shopee.xlsx',
+            affectsStock: true,
+            totalRows: 1,
+            cancelledRows: 0,
+            activeRows: 1,
+            resolvedLines: [],
+            summary: {
+              total_lines: 1,
+              active_lines: 1,
+              cancelled_lines: 0,
+              net_units_sold: 2,
+              total_cogs: 160,
+              total_estimated_revenue: 398,
+              unresolved_sku_lines: 0,
+              missing_cost_lines: 0,
+            },
+            issueCounts: { unmatched_sku: 0, missing_cost: 0 },
+          });
         }
-      ).__TAURI_INTERNALS__ = {
-        convertFileSrc: (filePath: string) =>
-          `asset://localhost/${encodeURIComponent(filePath)}`,
+        if (url === '/api/imports') {
+          return jsonResponse(
+            {
+              batchId: 99,
+              insertedCount: 1,
+              updatedCount: 0,
+              unresolvedCount: 0,
+            },
+            201,
+          );
+        }
+        if (url === '/api/imports/batches/99' && method === 'DELETE') {
+          return jsonResponse({ deleted: 99 });
+        }
+        return jsonResponse({ error: 'unexpected' }, 500);
+      }) as typeof fetch;
+
+      const preview = await previewMarketplaceImport({
+        channel: 'Shopee',
+        buffer: bytes,
+        filename: 'shopee.xlsx',
+        periodLabel: '2026-05',
+        affectsStock: true,
+      });
+
+      expect(preview.totalRows).toBe(1);
+      expect(preview.rawLines).toHaveLength(1);
+      const previewPayloadText = JSON.stringify(requests[0]?.body);
+      expect(previewPayloadText).not.toContain('สมชาย');
+      expect(previewPayloadText).not.toContain('081-234-5678');
+
+      const commitRes = await commitMarketplaceImport(preview);
+      expect(commitRes).toEqual({
+        batchId: 99,
+        insertedCount: 1,
+        updatedCount: 0,
+        unresolvedCount: 0,
+      });
+
+      await rollbackImportBatch(99);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        'POST /api/imports/preview',
+        'POST /api/imports',
+        'DELETE /api/imports/batches/99',
+      ]);
+    });
+
+    it('rejects files exceeding MAX_IMPORT_LINES (2,500) before making any network request', async () => {
+      const rows: unknown[][] = [SHOPEE_HEADERS];
+      for (let i = 1; i <= MAX_IMPORT_LINES + 1; i++) {
+        rows.push([
+          `SP-${i}`,
+          'สำเร็จแล้ว',
+          '2026-05-05 10:00',
+          'กางเกงช้าง',
+          '3941-ช้าง-ดำ',
+          'ดำ',
+          1,
+          0,
+          'Buyer',
+          '0800000000',
+        ]);
+      }
+      const bytes = await buildWorkbookBytes('orders', rows);
+
+      const fetchSpy = vi.fn();
+      globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+      await expect(
+        previewMarketplaceImport({
+          channel: 'Shopee',
+          buffer: bytes,
+          filename: 'too-large.xlsx',
+          periodLabel: '2026-05',
+          affectsStock: true,
+        }),
+      ).rejects.toThrow(/2,500/);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('attentionService & backupService', () => {
+    it('delegates attention resolution, quick-add, and product cost update with version', async () => {
+      const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const body =
+          typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        calls.push({ url, method, body });
+
+        if (url === '/api/attention/7/resolve') {
+          return jsonResponse({
+            line: { id: 7, version: 2 },
+            savedAlias: null,
+            rematch: { scannedCount: 1, skuUpdatedCount: 0, costSyncedCount: 0 },
+          });
+        }
+        if (url === '/api/attention/8/quick-add') {
+          return jsonResponse(
+            {
+              product: { id: 5 },
+              stockSku: { id: 12 },
+              createdProduct: true,
+              createdStockSku: true,
+              savedAlias: null,
+              costSyncedCount: 1,
+              rematch: { scannedCount: 1, skuUpdatedCount: 1, costSyncedCount: 0 },
+            },
+            201,
+          );
+        }
+        if (url === '/api/products/5' && method === 'PATCH') {
+          return jsonResponse({ product: { id: 5, unit_cost: 90, version: 2 } });
+        }
+        if (url === '/api/attention/re-resolve') {
+          return jsonResponse({
+            scannedCount: 2,
+            skuUpdatedCount: 0,
+            costSyncedCount: 2,
+          });
+        }
+        return jsonResponse({}, 404);
+      }) as typeof fetch;
+
+      await assignLineToStockSku({
+        lineId: 7,
+        stockSkuId: 12,
+        version: 1,
+        saveSkuAlias: true,
+        sellerSkuRaw: 'OLD-SKU',
+      });
+      await quickAddProductSkuAndResolve({
+        lineId: 8,
+        product_code: '4001',
+        pattern: 'ริ้ว',
+        color: 'ขาว',
+        unit_cost: 95,
+      });
+      const costRes = await updateProductCostAndResolve({
+        productId: 5,
+        version: 1,
+        unit_cost: 90,
+      });
+
+      expect(costRes.product.unit_cost).toBe(90);
+      expect(costRes.rematch.costSyncedCount).toBe(2);
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+        'POST /api/attention/7/resolve',
+        'POST /api/attention/8/quick-add',
+        'PATCH /api/products/5',
+        'POST /api/attention/re-resolve',
+      ]);
+      expect(calls[0]?.body).toMatchObject({
+        stock_sku_id: 12,
+        version: 1,
+        save_sku_alias: true,
+      });
+      expect(calls[2]?.body).toEqual({ version: 1, unit_cost: 90 });
+    });
+
+    it('exports JSON snapshot via GET /api/export/json and reads browser .xlsx File', async () => {
+      const snapshot = {
+        schema_version: 1,
+        exported_at: '2026-05-10T00:00:00.000Z',
+        tables: {
+          users: [],
+          channels: [],
+          patterns: [],
+          colors: [],
+          products: [],
+          stock_skus: [],
+          sku_aliases: [],
+          import_batches: [],
+          sale_lines: [],
+          stock_movements: [],
+        },
       };
 
-      expect(resolveImageUrl(uploaded.relPath, '/mock/appData')).toBe(
-        `asset://localhost/%2Fmock%2FappData%2Fimages%2Fsku_${sku.id}.webp`,
-      );
-      expect(resolveImageUrl(uploaded.relPath, 'C:\\Users\\P2P\\Data\\')).toBe(
-        `asset://localhost/${encodeURIComponent(`C:\\Users\\P2P\\Data\\images\\sku_${sku.id}.webp`)}`,
-      );
+      globalThis.fetch = vi.fn(async () => jsonResponse(snapshot)) as typeof fetch;
+      const createUrlSpy = vi
+        .spyOn(URL, 'createObjectURL')
+        .mockReturnValue('blob:mock-export');
+      const revokeUrlSpy = vi
+        .spyOn(URL, 'revokeObjectURL')
+        .mockImplementation(() => {});
+      const clickSpy = vi
+        .spyOn(HTMLAnchorElement.prototype, 'click')
+        .mockImplementation(() => {});
 
-      // Remove image cleans up disk spy & sets DB column to NULL
-      await removeStockSkuImage(sku.id, uploaded.relPath, db);
-      expect(db.spies.deleteSkuImageCalls).toEqual([`images/sku_${sku.id}.webp`]);
-      expect((await getStockSkuById(sku.id, db))?.image_rel_path).toBeNull();
+      const exported = await exportJsonBackup();
+      expect(exported.filename).toMatch(/^p2p-manager-backup-\d{4}-\d{2}-\d{2}\.json$/);
+      expect(exported.snapshot.schema_version).toBe(1);
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeUrlSpy).toHaveBeenCalledWith('blob:mock-export');
+
+      const mockFile = new File([new Uint8Array([10, 20, 30])], 'orders_may.xlsx');
+      const read = await readXlsxFile(mockFile);
+      expect(read.filename).toBe('orders_may.xlsx');
+      expect(Array.from(read.buffer)).toEqual([10, 20, 30]);
     });
   });
 });

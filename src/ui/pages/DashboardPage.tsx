@@ -22,14 +22,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { TimeGranularity } from '../../core';
+import type { TimeGranularity } from '../../core/types';
 import {
   getDashboardSummary,
   listChannels,
   type DashboardFilter,
   type DashboardSummary,
   type DashboardTimeSeriesRow,
-} from '../../db';
+} from '../../api/client';
+import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import {
   Badge,
   Card,
@@ -232,22 +233,29 @@ export function DashboardPage() {
     }
   }, []);
 
-  const loadSummary = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const filter: DashboardFilter = { granularity };
-      if (startDate.trim().length > 0) filter.startDate = startDate.trim();
-      if (endDate.trim().length > 0) filter.endDate = endDate.trim();
-      if (channel.trim().length > 0) filter.channel = channel.trim();
-      const data = await getDashboardSummary(filter);
-      setSummary(data);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [startDate, endDate, channel, granularity]);
+  const loadSummary = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      if (!options.silent) {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const filter: DashboardFilter = { granularity };
+        if (startDate.trim().length > 0) filter.startDate = startDate.trim();
+        if (endDate.trim().length > 0) filter.endDate = endDate.trim();
+        if (channel.trim().length > 0) filter.channel = channel.trim();
+        const data = await getDashboardSummary(filter);
+        setSummary(data);
+      } catch (err) {
+        setError(getErrorMessage(err));
+      } finally {
+        if (!options.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [startDate, endDate, channel, granularity],
+  );
 
   useEffect(() => {
     void loadChannels();
@@ -256,6 +264,10 @@ export function DashboardPage() {
   useEffect(() => {
     void loadSummary();
   }, [loadSummary]);
+
+  useLiveRefresh({
+    onRefresh: () => loadSummary({ silent: true }),
+  });
 
   const presetRanges = useMemo(() => {
     const map = new Map<DatePresetKey, DateRange>();

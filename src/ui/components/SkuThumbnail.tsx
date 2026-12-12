@@ -1,10 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { resolveImageUrl } from '../../services';
 
 export interface SkuThumbnailProps {
   imageRelPath: string | null;
-  appDataDir: string | null;
   alt: string;
   size?: 'sm' | 'md' | 'lg';
   cacheKey?: string | number;
@@ -18,24 +17,28 @@ const SIZE_CLASSES: Record<NonNullable<SkuThumbnailProps['size']>, string> = {
 };
 
 /**
- * Renders a resized local WebP Stock SKU thumbnail via Tauri asset URL with a clean placeholder fallback.
+ * Renders a resized Stock SKU thumbnail served from `/api/images/<key>` with a clean placeholder fallback.
  */
 export function SkuThumbnail({
   imageRelPath,
-  appDataDir,
   alt,
   size = 'md',
   cacheKey,
   className = '',
 }: SkuThumbnailProps) {
-  const [failed, setFailed] = useState(false);
-  const resolved = resolveImageUrl(imageRelPath, appDataDir);
+  const resolved = resolveImageUrl(imageRelPath);
   const src =
     resolved && cacheKey !== undefined
       ? `${resolved}?v=${encodeURIComponent(String(cacheKey))}`
       : resolved;
 
-  if (!src || failed) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFailedSrc(null);
+  }, [src]);
+
+  if (!src || failedSrc === src) {
     return (
       <div
         className={`flex shrink-0 items-center justify-center rounded-lg border border-slate-200/90 bg-slate-100/90 text-slate-400 ${SIZE_CLASSES[size]} ${className}`}
@@ -50,7 +53,7 @@ export function SkuThumbnail({
     <img
       src={src}
       alt={alt}
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
       className={`shrink-0 rounded-lg border border-slate-200/90 bg-white object-cover ${SIZE_CLASSES[size]} ${className}`}
     />
   );

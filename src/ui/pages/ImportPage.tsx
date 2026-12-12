@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,19 +11,20 @@ import {
   Trash2,
   TrendingUp,
   Upload,
+  User,
   Wallet,
 } from 'lucide-react';
-import type { MarketplaceChannel } from '../../core';
+import type { MarketplaceChannel } from '../../core/types';
 import {
   listImportBatches,
-  listNeedsAttentionLines,
   type ImportBatchRow,
-} from '../../db';
+} from '../../api/client';
 import {
+  MAX_IMPORT_LINES,
   commitMarketplaceImport,
-  isTauriRuntime,
-  pickXlsxFile,
+  listNeedsAttentionLines,
   previewMarketplaceImport,
+  readXlsxFile,
   rollbackImportBatch,
   type ImportPreviewReport,
 } from '../../services';
@@ -34,6 +35,7 @@ import {
   MetricCard,
   PageHeader,
 } from '../components';
+import { useLiveRefresh } from '../hooks/useLiveRefresh';
 
 export interface ImportPageProps {
   onImported?: () => void;
@@ -92,28 +94,49 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadBatches = useCallback(async () => {
-    setIsLoadingBatches(true);
+  const loadBatches = useCallback(async (silent = false) => {
+    if (!silent) {
+      setIsLoadingBatches(true);
+    }
     try {
       const rows = await listImportBatches();
       setBatches(rows);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? `ไม่สามารถโหลดประวัตินำเข้าได้: ${err.message}`
-          : 'ไม่สามารถโหลดประวัตินำเข้าได้',
-      );
+      if (!silent) {
+        setErrorMsg(
+          err instanceof Error
+            ? `ไม่สามารถโหลดประวัตินำเข้าได้: ${err.message}`
+            : 'ไม่สามารถโหลดประวัตินำเข้าได้',
+        );
+      }
     } finally {
-      setIsLoadingBatches(false);
+      if (!silent) {
+        setIsLoadingBatches(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadBatches();
   }, [loadBatches]);
+
+  const handleSilentRefresh = useCallback(() => {
+    return loadBatches(true);
+  }, [loadBatches]);
+
+  useLiveRefresh({
+    onRefresh: handleSilentRefresh,
+    isPaused:
+      isParsing ||
+      isCommitting ||
+      preview !== null ||
+      confirmDeleteBatchId !== null ||
+      deletingBatchId !== null,
+  });
 
   const handleChannelChange = (nextChannel: MarketplaceChannel) => {
     setChannel(nextChannel);
@@ -164,26 +187,25 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
     }
   };
 
-  const handlePickFileClick = async () => {
-    setErrorMsg(null);
-    if (!isTauriRuntime()) {
-      fileInputRef.current?.click();
+  const handleSelectedFile = async (file: File) => {
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      setErrorMsg('รองรับเฉพาะไฟล์สกุล .xlsx เท่านั้น กรุณาเลือกไฟล์รายงานคำสั่งซื้อ (.xlsx)');
       return;
     }
 
     try {
-      const picked = await pickXlsxFile();
-      if (!picked) return;
+      const picked = await readXlsxFile(file);
       await runPreviewFromBuffer(picked.filename, picked.buffer);
     } catch (err) {
-      if (fileInputRef.current && !isTauriRuntime()) {
-        fileInputRef.current.click();
-        return;
-      }
       setErrorMsg(
-        err instanceof Error ? `ไม่สามารถเปิดไฟล์ได้: ${err.message}` : 'ไม่สามารถเปิดไฟล์ได้',
+        err instanceof Error ? `ไม่สามารถอ่านไฟล์ได้: ${err.message}` : 'ไม่สามารถอ่านไฟล์ได้',
       );
     }
+  };
+
+  const handlePickFileClick = () => {
+    setErrorMsg(null);
+    fileInputRef.current?.click();
   };
 
   const handleWebFileSelected = async (
@@ -192,15 +214,31 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    await handleSelectedFile(file);
+  };
 
-    try {
-      const arrayBuffer = await file.arrayBuffer();
-      await runPreviewFromBuffer(file.name, new Uint8Array(arrayBuffer));
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? `ไม่สามารถอ่านไฟล์ได้: ${err.message}` : 'ไม่สามารถอ่านไฟล์ได้',
-      );
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!isParsing && !isCommitting) {
+      setIsDragOver(true);
     }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDragOver(false);
+  };
+
+  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDragOver(false);
+    if (isParsing || isCommitting) return;
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    await handleSelectedFile(file);
   };
 
   const handleConfirmImport = async () => {
@@ -223,23 +261,23 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
       };
       const result = await commitMarketplaceImport(payload);
 
-      let unresolvedCount = payload.summary.attention_lines;
+      let unresolvedCount = result.unresolvedCount;
       try {
         const attentionLines = await listNeedsAttentionLines();
         unresolvedCount = attentionLines.length;
       } catch {
-        // Fall back to preview attention line count if follow-up query fails.
+        // Fall back to server commit unresolvedCount if follow-up query fails.
       }
 
       setCommitResult({
-        batchId: result.batch_id,
+        batchId: result.batchId,
         channel: payload.channel,
         periodLabel: payload.periodLabel,
         filename: payload.filename,
         affectsStock: payload.affectsStock,
-        rowCount: result.row_count,
-        insertedCount: result.inserted_count,
-        updatedCount: result.updated_count,
+        rowCount: payload.rawLines.length,
+        insertedCount: result.insertedCount,
+        updatedCount: result.updatedCount,
         unresolvedCount,
       });
       setPreview(null);
@@ -466,17 +504,26 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
             </p>
           </div>
 
-          {/* File Picker */}
+          {/* File Picker & Dropzone */}
           <div className="flex flex-col justify-between lg:col-span-3">
             <span className="block text-xs font-semibold text-slate-700">
               ไฟล์รายงานคำสั่งซื้อ (.xlsx)
             </span>
-            <div className="mt-2">
+            <div
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={(e) => void handleDrop(e)}
+              className={`mt-2 rounded-xl border-2 border-dashed p-3 text-center transition ${
+                isDragOver
+                  ? 'border-emerald-500 bg-emerald-50/70'
+                  : 'border-slate-300 bg-slate-50/60 hover:border-slate-400'
+              }`}
+            >
               <button
                 type="button"
                 disabled={isParsing || isCommitting}
-                onClick={() => void handlePickFileClick()}
-                className="wb-btn-primary w-full py-2.5"
+                onClick={handlePickFileClick}
+                className="wb-btn-primary w-full py-2"
               >
                 {isParsing ? (
                   <>
@@ -490,6 +537,9 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                   </>
                 )}
               </button>
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                หรือลากไฟล์ .xlsx มาวางที่นี่ (สูงสุด {formatNumber(MAX_IMPORT_LINES)} แถว/ไฟล์ · ประมวลผลในเบราว์เซอร์)
+              </p>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -498,11 +548,6 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                 className="hidden"
               />
             </div>
-            <p className="mt-1.5 text-xs text-slate-500">
-              {isTauriRuntime()
-                ? 'เปิดหน้าต่างเลือกไฟล์บนเครื่อง'
-                : 'โหมดเว็บ: เลือกไฟล์ .xlsx จากเครื่อง'}
-            </p>
           </div>
         </div>
 
@@ -740,6 +785,7 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                   <th className="wb-th">ชื่อไฟล์</th>
                   <th className="wb-th">โหมดสต็อก</th>
                   <th className="wb-th text-right">จำนวนแถว</th>
+                  <th className="wb-th">ผู้นำเข้า</th>
                   <th className="wb-th">เวลานำเข้า</th>
                   <th className="wb-th text-right">ย้อนกลับ / ลบ</th>
                 </tr>
@@ -787,6 +833,15 @@ export function ImportPage({ onImported, onOpenAttention }: ImportPageProps) {
                       </td>
                       <td className="wb-td text-right font-medium text-slate-900 tabular-nums">
                         {formatNumber(batch.row_count)}
+                      </td>
+                      <td className="wb-td text-xs text-slate-700">
+                        <span className="inline-flex items-center gap-1.5">
+                          <User className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                          <span>
+                            {batch.created_by_name ??
+                              (batch.created_by != null ? `#${batch.created_by}` : '-')}
+                          </span>
+                        </span>
                       </td>
                       <td className="wb-td text-xs text-slate-600 tabular-nums">
                         {formatTimestamp(batch.imported_at)}

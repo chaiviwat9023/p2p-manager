@@ -1,8 +1,9 @@
 export {
-  buildResolutionContext,
+  MAX_IMPORT_LINES,
   commitMarketplaceImport,
   previewMarketplaceImport,
   rollbackImportBatch,
+  type CommitImportResult,
   type ImportIssueCounts,
   type ImportPreviewReport,
   type PreviewMarketplaceImportInput,
@@ -10,31 +11,36 @@ export {
 
 export {
   assignLineToStockSku,
+  deleteSkuAlias,
+  listNeedsAttentionLines,
+  listSkuAliases,
   quickAddProductSkuAndResolve,
   reResolveAllUnresolvedLines,
   updateProductCostAndResolve,
+  upsertSkuAlias,
   type AssignLineToStockSkuInput,
   type AssignLineToStockSkuResult,
+  type AttentionLineRow,
   type QuickAddProductSkuInput,
   type QuickAddProductSkuResult,
   type ReResolveResult,
+  type SkuAliasRow,
   type UpdateProductCostInput,
   type UpdateProductCostResult,
+  type UpsertSkuAliasInput,
 } from './attentionService';
 
 export {
-  isTauriRuntime,
   removeStockSkuImage,
-  resizeImageToWebP,
+  resizeImageForUpload,
   resolveImageUrl,
   uploadStockSkuImage,
+  type EncodedImage,
 } from './imageService';
 
 export {
-  exportBackupArchive,
-  pickAndExportBackup,
-  pickAndRestoreBackup,
-  pickXlsxFile,
-  restoreBackupArchive,
+  exportJsonBackup,
+  readXlsxFile,
+  type ExportJsonBackupResult,
   type PickedXlsxFile,
 } from './backupService';

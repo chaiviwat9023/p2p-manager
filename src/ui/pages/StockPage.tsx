@@ -14,20 +14,20 @@ import {
   Plus,
   Search,
   ShoppingBag,
+  User,
 } from 'lucide-react';
 import {
-  dbClient,
+  isApiClientError,
   listChannels,
   listCurrentStock,
-  listManualMovements,
-  listStockLedger,
+  listStockMovements,
   recordStockMovement,
   voidStockMovement,
   type CurrentStockRow,
   type MovementType,
   type StockLedgerEntryRow,
-  type StockMovementRow,
-} from '../../db';
+} from '../../api/client';
+import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import {
   Badge,
   Card,
@@ -130,9 +130,12 @@ function getStockStatusBadge(row: CurrentStockRow): {
 }
 
 function mapStockMovementError(error: unknown): string {
+  if (isApiClientError(error) && error.code === 'DUPLICATE_OPENING_BALANCE') {
+    return "มีรายการ 'ยกมา' (Opening Balance) ที่ยังไม่ถูกยกเลิกของสีสินค้านี้อยู่แล้วในวันเดียวกัน กรุณาเปลี่ยนวันที่ หรือยกเลิกรายการเดิมในประวัติก่อนบันทึกใหม่";
+  }
   const message = getErrorMessage(error);
   if (/Duplicate Opening Balance/i.test(message)) {
-    return "มีรายการ 'ยกมา' ที่ยังไม่ถูกยกเลิกของสีสินค้านี้อยู่แล้ว ณ วันเวลาเดียวกัน กรุณาเปลี่ยนวันเวลา หรือยกเลิกรายการเดิมในประวัติก่อนบันทึกใหม่";
+    return "มีรายการ 'ยกมา' (Opening Balance) ที่ยังไม่ถูกยกเลิกของสีสินค้านี้อยู่แล้วในวันเดียวกัน กรุณาเปลี่ยนวันที่ หรือยกเลิกรายการเดิมในประวัติก่อนบันทึกใหม่";
   }
   if (/channel is required/i.test(message)) {
     return "กรุณาระบุช่องทางการขาย (Channel) เมื่อบันทึกประเภท 'ขาย'";
@@ -155,7 +158,6 @@ export function StockPage({ onDataChanged }: StockPageProps) {
     'Shopee',
     'TikTok',
   ]);
-  const [appDataDir, setAppDataDir] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -199,58 +201,81 @@ export function StockPage({ onDataChanged }: StockPageProps) {
   // Per-SKU Ledger Drawer
   const [drawerSku, setDrawerSku] = useState<CurrentStockRow | null>(null);
   const [ledgerEntries, setLedgerEntries] = useState<StockLedgerEntryRow[]>([]);
-  const [manualMovements, setManualMovements] = useState<StockMovementRow[]>(
-    [],
-  );
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerError, setDrawerError] = useState<string | null>(null);
   const [showVoidedInDrawer, setShowVoidedInDrawer] = useState(false);
 
   // Void movement prompt modal
-  const [voidTarget, setVoidTarget] = useState<StockMovementRow | null>(null);
+  const [voidTarget, setVoidTarget] = useState<StockLedgerEntryRow | null>(
+    null,
+  );
   const [voidReason, setVoidReason] = useState('');
   const [voidSaving, setVoidSaving] = useState(false);
   const [voidError, setVoidError] = useState<string | null>(null);
 
-  const loadStockData = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [rows, chList, dir] = await Promise.all([
-        listCurrentStock(),
-        listChannels(),
-        dbClient.getAppDataDir().catch(() => null),
-      ]);
-      setStockRows(rows);
-      setChannels(chList);
-      setAppDataDir(dir);
-    } catch (err) {
-      setLoadError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadStockData = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      if (!options.silent) {
+        setLoading(true);
+      }
+      setLoadError(null);
+      try {
+        const [rows, chList] = await Promise.all([
+          listCurrentStock(),
+          listChannels(),
+        ]);
+        setStockRows(rows);
+        setChannels(chList);
+      } catch (err) {
+        setLoadError(getErrorMessage(err));
+      } finally {
+        if (!options.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     void loadStockData();
   }, [loadStockData]);
 
-  const loadDrawerHistory = useCallback(async (stockSkuId: number) => {
-    setDrawerLoading(true);
-    setDrawerError(null);
-    try {
-      const [ledger, manual] = await Promise.all([
-        listStockLedger(stockSkuId, 300),
-        listManualMovements(stockSkuId, true),
-      ]);
-      setLedgerEntries(ledger);
-      setManualMovements(manual);
-    } catch (err) {
-      setDrawerError(getErrorMessage(err));
-    } finally {
-      setDrawerLoading(false);
-    }
-  }, []);
+  const loadDrawerHistory = useCallback(
+    async (stockSkuId: number, options: { silent?: boolean } = {}) => {
+      if (!options.silent) {
+        setDrawerLoading(true);
+      }
+      setDrawerError(null);
+      try {
+        const ledger = await listStockMovements({
+          skuId: stockSkuId,
+          limit: 300,
+        });
+        setLedgerEntries(ledger);
+      } catch (err) {
+        setDrawerError(getErrorMessage(err));
+      } finally {
+        if (!options.silent) {
+          setDrawerLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const isAnyModalOpen =
+    openingModalOpen || movementModalOpen || voidTarget !== null;
+
+  useLiveRefresh({
+    onRefresh: async () => {
+      await loadStockData({ silent: true });
+      if (drawerSku) {
+        await loadDrawerHistory(drawerSku.stock_sku_id, { silent: true });
+      }
+    },
+    isPaused: isAnyModalOpen,
+  });
 
   function openDrawerForSku(row: CurrentStockRow) {
     setDrawerSku(row);
@@ -434,14 +459,14 @@ export function StockPage({ onDataChanged }: StockPageProps) {
     setVoidSaving(true);
     try {
       await voidStockMovement(
-        voidTarget.id,
+        voidTarget.source_id,
         voidReason.trim() || 'ยกเลิกรายการที่บันทึกผิดพลาด',
       );
       setVoidTarget(null);
       setVoidReason('');
       setFeedback({
         type: 'success',
-        text: `ยกเลิกรายการ '${voidTarget.movement_type}' จำนวน ${formatUnits(voidTarget.quantity)} ชิ้นเรียบร้อยแล้ว`,
+        text: `ยกเลิกรายการ '${voidTarget.movement_type}' จำนวน ${formatUnits(Math.abs(voidTarget.signed_qty))} ชิ้นเรียบร้อยแล้ว`,
       });
 
       await loadStockData();
@@ -570,17 +595,14 @@ export function StockPage({ onDataChanged }: StockPageProps) {
     );
   }, [drawerSku, stockRows]);
 
-  const manualMovementById = useMemo(() => {
-    const map = new Map<number, StockMovementRow>();
-    for (const m of manualMovements) {
-      map.set(m.id, m);
-    }
-    return map;
-  }, [manualMovements]);
+  const activeLedgerEntries = useMemo(
+    () => ledgerEntries.filter((entry) => entry.voided_at === null),
+    [ledgerEntries],
+  );
 
-  const voidedMovements = useMemo(
-    () => manualMovements.filter((m) => m.voided_at !== null),
-    [manualMovements],
+  const voidedLedgerEntries = useMemo(
+    () => ledgerEntries.filter((entry) => entry.voided_at !== null),
+    [ledgerEntries],
   );
 
   const selectedOpeningRow = useMemo(
@@ -692,26 +714,28 @@ export function StockPage({ onDataChanged }: StockPageProps) {
               />
             </div>
 
-            <SegmentedControl<StockViewMode>
-              size="sm"
-              ariaLabel="รูปแบบการแสดงผลสต็อก"
-              value={viewMode}
-              onChange={setViewMode}
-              options={[
-                {
-                  value: 'grouped',
-                  label: 'จัดกลุ่มตามสินค้า',
-                  count: groupedProducts.length,
-                  icon: <Layers className="h-3.5 w-3.5" />,
-                },
-                {
-                  value: 'flat',
-                  label: 'แสดงรายสีทั้งหมด',
-                  count: filteredStockRows.length,
-                  icon: <List className="h-3.5 w-3.5" />,
-                },
-              ]}
-            />
+            <div className="hidden md:block">
+              <SegmentedControl<StockViewMode>
+                size="sm"
+                ariaLabel="รูปแบบการแสดงผลสต็อก"
+                value={viewMode}
+                onChange={setViewMode}
+                options={[
+                  {
+                    value: 'grouped',
+                    label: 'จัดกลุ่มตามสินค้า',
+                    count: groupedProducts.length,
+                    icon: <Layers className="h-3.5 w-3.5" />,
+                  },
+                  {
+                    value: 'flat',
+                    label: 'แสดงรายสีทั้งหมด',
+                    count: filteredStockRows.length,
+                    icon: <List className="h-3.5 w-3.5" />,
+                  },
+                ]}
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2.5">
@@ -783,162 +807,283 @@ export function StockPage({ onDataChanged }: StockPageProps) {
               : 'ลองเปลี่ยนคำค้นหาหรือตัวกรองสถานะสต็อก'
           }
         />
-      ) : viewMode === 'grouped' ? (
-        <Card padding="none" className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr>
-                  <th className="wb-th w-10 text-center" />
-                  <th className="wb-th">สินค้า (รหัส / ลาย)</th>
-                  <th className="wb-th text-center">จำนวนสี</th>
-                  <th className="wb-th text-right">สต็อกรวมทุกสี</th>
-                  <th className="wb-th">สรุปสถานะ</th>
-                  <th className="wb-th text-right">จัดการ</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {groupedProducts.map((group) => {
-                  const isExpanded =
-                    forceExpandAll || expandedProductIds.has(group.product_id);
-
-                  return (
-                    <GroupedStockRows
-                      key={group.product_id}
-                      group={group}
-                      isExpanded={isExpanded}
-                      appDataDir={appDataDir}
-                      onToggleExpand={() => toggleGroupExpand(group.product_id)}
-                      onRecordMovement={openMovementModal}
-                      onOpenDrawer={openDrawerForSku}
-                    />
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
       ) : (
-        <Card padding="none" className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr>
-                  <th className="wb-th">สินค้า / สี / รหัส SKU</th>
-                  <th className="wb-th text-right">คงเหลือ (Current Stock)</th>
-                  <th className="wb-th text-right">จุดเตือนต่ำกว่า</th>
-                  <th className="wb-th">ยอดยกมาล่าสุด (Anchor)</th>
-                  <th className="wb-th">สถานะสต็อก</th>
-                  <th className="wb-th text-right">จัดการ</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredStockRows.map((row) => {
-                  const statusInfo = getStockStatusBadge(row);
+        <>
+          {/* Mobile Compact SKU Cards (< md) */}
+          <div className="space-y-3 md:hidden">
+            {filteredStockRows.map((row) => {
+              const statusInfo = getStockStatusBadge(row);
 
-                  return (
-                    <tr
-                      key={row.stock_sku_id}
-                      className="transition-colors hover:bg-slate-50/90"
-                    >
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-3">
-                          <SkuThumbnail
-                            imageRelPath={row.image_rel_path}
-                            appDataDir={appDataDir}
-                            alt={`${row.product_code} ${row.pattern} ${row.color}`}
-                            size="md"
+              return (
+                <div
+                  key={row.stock_sku_id}
+                  className={`rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs ${
+                    row.status === 'inactive' ||
+                    row.product_status === 'inactive'
+                      ? 'opacity-75'
+                      : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <SkuThumbnail
+                        imageRelPath={row.image_rel_path}
+                        alt={`${row.product_code} ${row.pattern} ${row.color}`}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="tabular-nums font-semibold text-slate-900">
+                            {row.product_code}
+                          </span>
+                          <Badge
+                            variant={
+                              row.pattern === '(none)' ? 'neutral' : 'info'
+                            }
+                          >
+                            {row.pattern}
+                          </Badge>
+                          <span className="font-medium text-slate-800">
+                            สี{row.color}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <SkuCodePill
+                            skuCode={row.sku_code}
+                            isCustom={Boolean(row.is_custom_sku)}
+                            size="sm"
                           />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="tabular-nums font-semibold text-slate-900">
-                                {row.product_code}
-                              </span>
-                              <Badge
-                                variant={
-                                  row.pattern === '(none)' ? 'neutral' : 'info'
+                          <Badge dot variant={statusInfo.variant}>
+                            {statusInfo.label}
+                          </Badge>
+                        </div>
+                        {row.product_name && (
+                          <div className="mt-1 truncate text-xs text-slate-500">
+                            {row.product_name}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <div className="text-[10px] text-slate-400">คงเหลือ</div>
+                      <div
+                        className={`tabular-nums text-xl font-bold leading-tight ${
+                          row.current_stock < 0
+                            ? 'text-rose-700'
+                            : row.current_stock <= row.low_stock_threshold
+                              ? 'text-amber-700'
+                              : 'text-slate-900'
+                        }`}
+                      >
+                        {formatUnits(row.current_stock)}
+                      </div>
+                      <div className="tabular-nums text-[10px] text-slate-400">
+                        เตือน ≤ {formatUnits(row.low_stock_threshold)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => openMovementModal(row)}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-[var(--wb-primary)] px-2.5 py-2 text-xs font-medium text-white transition active:scale-[0.99]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      บันทึก
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openOpeningBalanceModal(row)}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                    >
+                      <ClipboardCheck className="h-3.5 w-3.5" />
+                      ยกมา
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openDrawerForSku(row)}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                    >
+                      <History className="h-3.5 w-3.5" />
+                      ประวัติ
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop & Tablet Stock Tables (>= md) */}
+          <div className="hidden md:block">
+            {viewMode === 'grouped' ? (
+              <Card padding="none" className="overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr>
+                        <th className="wb-th w-10 text-center" />
+                        <th className="wb-th">สินค้า (รหัส / ลาย)</th>
+                        <th className="wb-th text-center">จำนวนสี</th>
+                        <th className="wb-th text-right">สต็อกรวมทุกสี</th>
+                        <th className="wb-th">สรุปสถานะ</th>
+                        <th className="wb-th text-right">จัดการ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {groupedProducts.map((group) => {
+                        const isExpanded =
+                          forceExpandAll ||
+                          expandedProductIds.has(group.product_id);
+
+                        return (
+                          <GroupedStockRows
+                            key={group.product_id}
+                            group={group}
+                            isExpanded={isExpanded}
+                            onToggleExpand={() =>
+                              toggleGroupExpand(group.product_id)
+                            }
+                            onRecordMovement={openMovementModal}
+                            onOpenDrawer={openDrawerForSku}
+                          />
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            ) : (
+              <Card padding="none" className="overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr>
+                        <th className="wb-th">สินค้า / สี / รหัส SKU</th>
+                        <th className="wb-th text-right">
+                          คงเหลือ (Current Stock)
+                        </th>
+                        <th className="wb-th text-right">จุดเตือนต่ำกว่า</th>
+                        <th className="wb-th">ยอดยกมาล่าสุด (Anchor)</th>
+                        <th className="wb-th">สถานะสต็อก</th>
+                        <th className="wb-th text-right">จัดการ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredStockRows.map((row) => {
+                        const statusInfo = getStockStatusBadge(row);
+
+                        return (
+                          <tr
+                            key={row.stock_sku_id}
+                            className="transition-colors hover:bg-slate-50/90"
+                          >
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-3">
+                                <SkuThumbnail
+                                  imageRelPath={row.image_rel_path}
+                                  alt={`${row.product_code} ${row.pattern} ${row.color}`}
+                                  size="md"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="tabular-nums font-semibold text-slate-900">
+                                      {row.product_code}
+                                    </span>
+                                    <Badge
+                                      variant={
+                                        row.pattern === '(none)'
+                                          ? 'neutral'
+                                          : 'info'
+                                      }
+                                    >
+                                      {row.pattern}
+                                    </Badge>
+                                    <span className="font-medium text-slate-800">
+                                      สี{row.color}
+                                    </span>
+                                    {(row.status === 'inactive' ||
+                                      row.product_status === 'inactive') && (
+                                      <Badge variant="neutral">ปิดใช้งาน</Badge>
+                                    )}
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                                    <SkuCodePill
+                                      skuCode={row.sku_code}
+                                      isCustom={Boolean(row.is_custom_sku)}
+                                      size="sm"
+                                    />
+                                    {row.product_name && (
+                                      <span className="max-w-48 truncate text-xs text-slate-500">
+                                        {row.product_name}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="tabular-nums px-4 py-3 text-right text-base font-semibold">
+                              <span
+                                className={
+                                  row.current_stock < 0
+                                    ? 'text-rose-700'
+                                    : row.current_stock <=
+                                        row.low_stock_threshold
+                                      ? 'text-amber-700'
+                                      : 'text-slate-900'
                                 }
                               >
-                                {row.pattern}
-                              </Badge>
-                              <span className="font-medium text-slate-800">
-                                สี{row.color}
+                                {formatUnits(row.current_stock)}
                               </span>
-                              {(row.status === 'inactive' ||
-                                row.product_status === 'inactive') && (
-                                <Badge variant="neutral">ปิดใช้งาน</Badge>
-                              )}
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2">
-                              <SkuCodePill
-                                skuCode={row.sku_code}
-                                isCustom={Boolean(row.is_custom_sku)}
-                                size="sm"
-                              />
-                              {row.product_name && (
-                                <span className="max-w-48 truncate text-xs text-slate-500">
-                                  {row.product_name}
+                            </td>
+                            <td className="tabular-nums px-4 py-3 text-right text-slate-600">
+                              ≤ {formatUnits(row.low_stock_threshold)}
+                            </td>
+                            <td className="tabular-nums px-4 py-3 text-xs text-slate-600">
+                              {row.last_opening_at ? (
+                                formatDateTime(row.last_opening_at)
+                              ) : (
+                                <span className="text-slate-400">
+                                  ยังไม่มียกมา
                                 </span>
                               )}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="tabular-nums px-4 py-3 text-right text-base font-semibold">
-                        <span
-                          className={
-                            row.current_stock < 0
-                              ? 'text-rose-700'
-                              : row.current_stock <= row.low_stock_threshold
-                                ? 'text-amber-700'
-                                : 'text-slate-900'
-                          }
-                        >
-                          {formatUnits(row.current_stock)}
-                        </span>
-                      </td>
-                      <td className="tabular-nums px-4 py-3 text-right text-slate-600">
-                        ≤ {formatUnits(row.low_stock_threshold)}
-                      </td>
-                      <td className="tabular-nums px-4 py-3 text-xs text-slate-600">
-                        {row.last_opening_at ? (
-                          formatDateTime(row.last_opening_at)
-                        ) : (
-                          <span className="text-slate-400">ยังไม่มียกมา</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge dot variant={statusInfo.variant}>
-                          {statusInfo.label}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openMovementModal(row)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            บันทึก
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openDrawerForSku(row)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
-                          >
-                            <History className="h-3.5 w-3.5" />
-                            ประวัติ
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                            </td>
+                            <td className="px-4 py-3">
+                              <Badge dot variant={statusInfo.variant}>
+                                {statusInfo.label}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openMovementModal(row)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                  บันทึก
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openDrawerForSku(row)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+                                >
+                                  <History className="h-3.5 w-3.5" />
+                                  ประวัติ
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            )}
           </div>
-        </Card>
+        </>
       )}
 
       {/* Dedicated Opening Balance Modal ("ตั้งยอดนับจริง (ยกมา)") */}
@@ -1381,7 +1526,6 @@ export function StockPage({ onDataChanged }: StockPageProps) {
               <div className="flex items-center gap-3">
                 <SkuThumbnail
                   imageRelPath={syncedDrawerSku.image_rel_path}
-                  appDataDir={appDataDir}
                   alt={`${syncedDrawerSku.product_code} ${syncedDrawerSku.color}`}
                   size="lg"
                 />
@@ -1411,9 +1555,9 @@ export function StockPage({ onDataChanged }: StockPageProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-medium text-slate-600">
                 แสดงรายการบันทึกเองและยอดขายจาก Marketplace (
-                {ledgerEntries.length} รายการที่มีผล)
+                {activeLedgerEntries.length} รายการที่มีผล)
               </div>
-              {voidedMovements.length > 0 && (
+              {voidedLedgerEntries.length > 0 && (
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
                   <input
                     type="checkbox"
@@ -1421,7 +1565,7 @@ export function StockPage({ onDataChanged }: StockPageProps) {
                     onChange={(e) => setShowVoidedInDrawer(e.target.checked)}
                     className="rounded border-slate-300"
                   />
-                  แสดงรายการที่ยกเลิกแล้ว ({voidedMovements.length})
+                  แสดงรายการที่ยกเลิกแล้ว ({voidedLedgerEntries.length})
                 </label>
               )}
             </div>
@@ -1436,8 +1580,8 @@ export function StockPage({ onDataChanged }: StockPageProps) {
               <div className="py-10 text-center text-sm text-slate-500">
                 กำลังโหลดประวัติความเคลื่อนไหว...
               </div>
-            ) : ledgerEntries.length === 0 &&
-              (!showVoidedInDrawer || voidedMovements.length === 0) ? (
+            ) : activeLedgerEntries.length === 0 &&
+              (!showVoidedInDrawer || voidedLedgerEntries.length === 0) ? (
               <EmptyState
                 icon={<History className="h-5 w-5" />}
                 title="ยังไม่มีประวัติความเคลื่อนไหว"
@@ -1445,11 +1589,7 @@ export function StockPage({ onDataChanged }: StockPageProps) {
               />
             ) : (
               <div className="space-y-2">
-                {ledgerEntries.map((entry) => {
-                  const manualRow =
-                    entry.source_type === 'manual'
-                      ? manualMovementById.get(entry.source_id)
-                      : undefined;
+                {activeLedgerEntries.map((entry) => {
                   const isBeforeAnchor =
                     syncedDrawerSku.last_opening_at !== null &&
                     entry.occurred_at < syncedDrawerSku.last_opening_at;
@@ -1492,8 +1632,16 @@ export function StockPage({ onDataChanged }: StockPageProps) {
                           )}
                         </div>
 
-                        <div className="tabular-nums text-xs text-slate-500">
-                          วันเวลา: {formatDateTime(entry.occurred_at)}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                          <span className="tabular-nums">
+                            วันเวลา: {formatDateTime(entry.occurred_at)}
+                          </span>
+                          {entry.created_by_name && (
+                            <span className="inline-flex items-center gap-1 text-slate-600">
+                              <User className="h-3 w-3 text-slate-400" />
+                              โดย: {entry.created_by_name}
+                            </span>
+                          )}
                         </div>
 
                         {entry.note && (
@@ -1518,63 +1666,69 @@ export function StockPage({ onDataChanged }: StockPageProps) {
                             : formatUnits(entry.signed_qty)}
                         </span>
 
-                        {manualRow && manualRow.voided_at === null && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setVoidTarget(manualRow);
-                              setVoidReason('');
-                              setVoidError(null);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 transition hover:bg-rose-100"
-                          >
-                            <Ban className="h-3 w-3" />
-                            ยกเลิก
-                          </button>
-                        )}
+                        {entry.source_type === 'manual' &&
+                          entry.voided_at === null && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVoidTarget(entry);
+                                setVoidReason('');
+                                setVoidError(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 transition hover:bg-rose-100"
+                            >
+                              <Ban className="h-3 w-3" />
+                              ยกเลิก
+                            </button>
+                          )}
                       </div>
                     </div>
                   );
                 })}
 
-                {showVoidedInDrawer && voidedMovements.length > 0 && (
+                {showVoidedInDrawer && voidedLedgerEntries.length > 0 && (
                   <div className="pt-3">
                     <div className="mb-2 text-xs font-semibold text-slate-500">
                       รายการที่ถูกยกเลิก (Voided — ไม่นำมาคำนวณสต็อก)
                     </div>
                     <div className="space-y-2">
-                      {voidedMovements.map((m) => (
+                      {voidedLedgerEntries.map((entry) => (
                         <div
-                          key={`voided-${m.id}`}
+                          key={`voided-${entry.source_type}-${entry.source_id}`}
                           className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-100/80 p-3 opacity-75"
                         >
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge variant="danger">ยกเลิกแล้ว</Badge>
                               <span className="text-xs font-medium text-slate-700 line-through">
-                                {m.movement_type}
-                                {m.channel ? ` (${m.channel})` : ''}
+                                {entry.movement_type}
+                                {entry.channel ? ` (${entry.channel})` : ''}
                               </span>
                             </div>
-                            <div className="tabular-nums text-xs text-slate-500">
-                              วันเวลา: {formatDateTime(m.occurred_at)} ·
-                              ยกเลิกเมื่อ: {formatDateTime(m.voided_at)}
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                              <span className="tabular-nums">
+                                วันเวลา: {formatDateTime(entry.occurred_at)} ·
+                                ยกเลิกเมื่อ: {formatDateTime(entry.voided_at)}
+                              </span>
+                              {entry.created_by_name && (
+                                <span>บันทึกโดย: {entry.created_by_name}</span>
+                              )}
+                              {entry.voided_by_name && (
+                                <span className="text-rose-700">
+                                  ยกเลิกโดย: {entry.voided_by_name}
+                                </span>
+                              )}
                             </div>
-                            {m.void_reason && (
-                              <div className="text-xs text-rose-700">
-                                เหตุผล: {m.void_reason}
-                              </div>
-                            )}
-                            {m.note && (
+                            {entry.note && (
                               <div className="text-xs text-slate-500">
-                                หมายเหตุเดิม: {m.note}
+                                หมายเหตุเดิม: {entry.note}
                               </div>
                             )}
                           </div>
                           <span className="tabular-nums text-sm font-medium text-slate-500 line-through">
-                            {m.sign > 0
-                              ? `+${formatUnits(m.quantity)}`
-                              : formatUnits(-m.quantity)}
+                            {entry.signed_qty > 0
+                              ? `+${formatUnits(entry.signed_qty)}`
+                              : formatUnits(entry.signed_qty)}
                           </span>
                         </div>
                       ))}
@@ -1611,7 +1765,7 @@ export function StockPage({ onDataChanged }: StockPageProps) {
               <div>
                 ประเภท: <strong>{voidTarget.movement_type}</strong> · จำนวน:{' '}
                 <strong className="tabular-nums">
-                  {formatUnits(voidTarget.quantity)} ชิ้น
+                  {formatUnits(Math.abs(voidTarget.signed_qty))} ชิ้น
                 </strong>
               </div>
               <div className="tabular-nums mt-1 text-slate-500">
@@ -1660,7 +1814,6 @@ export function StockPage({ onDataChanged }: StockPageProps) {
 interface GroupedStockRowsProps {
   group: GroupedProductStock;
   isExpanded: boolean;
-  appDataDir: string | null;
   onToggleExpand: () => void;
   onRecordMovement: (row: CurrentStockRow) => void;
   onOpenDrawer: (row: CurrentStockRow) => void;
@@ -1669,7 +1822,6 @@ interface GroupedStockRowsProps {
 function GroupedStockRows({
   group,
   isExpanded,
-  appDataDir,
   onToggleExpand,
   onRecordMovement,
   onOpenDrawer,
@@ -1784,7 +1936,6 @@ function GroupedStockRows({
                       <div className="flex min-w-0 items-center gap-3">
                         <SkuThumbnail
                           imageRelPath={row.image_rel_path}
-                          appDataDir={appDataDir}
                           alt={`${row.product_code} ${row.pattern} ${row.color}`}
                           size="md"
                         />

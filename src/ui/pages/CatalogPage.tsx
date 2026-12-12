@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -9,38 +11,40 @@ import {
   Package,
   Palette,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
   Unlock,
   Upload,
 } from 'lucide-react';
-import { formatStandardSku } from '../../core';
+import { formatStandardSku } from '../../core/normalization';
+import type { ProductStatus } from '../../core/types';
 import {
-  addColor,
-  addPattern,
+  createColor,
+  createPattern,
   createProduct,
+  createProductWithSkus,
   createStockSku,
-  dbClient,
   deleteColor,
   deletePattern,
+  isApiClientError,
+  isVersionConflictError,
   listColors,
   listPatterns,
   listProducts,
   listStockSkus,
-  setProductStatus,
-  syncUnitCostSnapshotsForProduct,
   updateProduct,
   updateStockSku,
   type ProductRow,
-  type ProductStatus,
   type StockSkuRow,
-} from '../../db';
+} from '../../api/client';
 import {
   reResolveAllUnresolvedLines,
   removeStockSkuImage,
   uploadStockSkuImage,
 } from '../../services';
+import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import {
   Badge,
   Card,
@@ -109,7 +113,45 @@ function parseNullablePrice(raw: string, fieldLabel: string): number | null {
   return num;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isProductRow(value: unknown): value is ProductRow {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'number' &&
+    typeof value.product_code === 'string' &&
+    typeof value.pattern === 'string' &&
+    typeof value.version === 'number'
+  );
+}
+
+function isStockSkuRow(value: unknown): value is StockSkuRow {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'number' &&
+    typeof value.product_id === 'number' &&
+    typeof value.color === 'string' &&
+    typeof value.sku_code === 'string' &&
+    typeof value.version === 'number'
+  );
+}
+
+interface ConflictBannerState<T> {
+  updatedByName: string | null;
+  latest: T | null;
+}
+
 function mapCatalogError(error: unknown): string {
+  if (isApiClientError(error)) {
+    if (error.code === 'DUPLICATE_SKU') {
+      return 'รหัส SKU ซ้ำกับรายการที่มีอยู่แล้วในระบบ (ยกเลิกการสร้างทั้งหมดแล้ว) กรุณาตรวจสอบรหัสสินค้า ลายผ้า หรือสีที่เลือก';
+    }
+    if (error.code === 'IN_USE') {
+      return 'ไม่สามารถลบได้ เนื่องจากรายการนี้กำลังถูกใช้งานอยู่ในสินค้าหรือข้อมูลอื่น';
+    }
+  }
   const message = getErrorMessage(error);
   if (/UNIQUE/i.test(message) && /products/i.test(message)) {
     return 'รหัสสินค้า (Product Code) และลายผ้า (Pattern) นี้มีอยู่ในระบบแล้ว';
@@ -130,7 +172,6 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
   const [stockSkus, setStockSkus] = useState<StockSkuRow[]>([]);
   const [patterns, setPatterns] = useState<string[]>(['(none)']);
   const [colors, setColors] = useState<string[]>([]);
-  const [appDataDir, setAppDataDir] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -147,6 +188,15 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     useState<ProductFormState>(EMPTY_PRODUCT_FORM);
   const [productSaving, setProductSaving] = useState(false);
   const [productError, setProductError] = useState<string | null>(null);
+  const [productConflict, setProductConflict] =
+    useState<ConflictBannerState<ProductRow> | null>(null);
+
+  // Quick Multi-Color Add state (Create Product modal)
+  const [selectedColors, setSelectedColors] = useState<string[]>([]);
+  const [multiColorThreshold, setMultiColorThreshold] = useState<string>('5');
+  const [addingMultiColor, setAddingMultiColor] = useState(false);
+  const [newMultiColorName, setNewMultiColorName] = useState('');
+  const [multiColorSaving, setMultiColorSaving] = useState(false);
 
   // Inline "+ เพิ่มลาย" inside Product modal
   const [addingPattern, setAddingPattern] = useState(false);
@@ -163,6 +213,13 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
   const [skuPendingFile, setSkuPendingFile] = useState<File | null>(null);
   const [skuSaving, setSkuSaving] = useState(false);
   const [skuError, setSkuError] = useState<string | null>(null);
+  const [skuConflict, setSkuConflict] =
+    useState<ConflictBannerState<StockSkuRow> | null>(null);
+
+  // Page-level conflict banner (photo upload/delete or status toggle)
+  const [pageConflict, setPageConflict] = useState<{
+    updatedByName: string | null;
+  } | null>(null);
 
   // Inline "+ เพิ่มสี" inside Stock SKU modal
   const [addingColor, setAddingColor] = useState(false);
@@ -195,32 +252,52 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
 
   const fileInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [prods, skus, patList, colList, dir] = await Promise.all([
-        listProducts(true),
-        listStockSkus(),
-        listPatterns(),
-        listColors(),
-        dbClient.getAppDataDir().catch(() => null),
-      ]);
-      setProducts(prods);
-      setStockSkus(skus);
-      setPatterns(patList.length > 0 ? patList : ['(none)']);
-      setColors(colList);
-      setAppDataDir(dir);
-    } catch (err) {
-      setLoadError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadCatalog = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      if (!options.silent) {
+        setLoading(true);
+      }
+      setLoadError(null);
+      try {
+        const [prods, skus, patList, colList] = await Promise.all([
+          listProducts(true),
+          listStockSkus(),
+          listPatterns(),
+          listColors(),
+        ]);
+        setProducts(prods);
+        setStockSkus(skus);
+        setPatterns(patList.length > 0 ? patList : ['(none)']);
+        setColors(colList);
+        return { prods, skus };
+      } catch (err) {
+        setLoadError(getErrorMessage(err));
+        return null;
+      } finally {
+        if (!options.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
+
+  const isAnyModalOpen =
+    productModalOpen ||
+    skuModalOpen ||
+    confirmRemovePhotoSku !== null ||
+    confirmDeleteAttr !== null;
+
+  useLiveRefresh({
+    onRefresh: async () => {
+      await loadCatalog({ silent: true });
+    },
+    isPaused: isAnyModalOpen,
+  });
 
   const skusByProductId = useMemo(() => {
     const map = new Map<number, StockSkuRow[]>();
@@ -316,6 +393,11 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       pattern: patterns.includes('(none)') ? '(none)' : (patterns[0] ?? '(none)'),
     });
     setProductError(null);
+    setProductConflict(null);
+    setSelectedColors([]);
+    setMultiColorThreshold('5');
+    setAddingMultiColor(false);
+    setNewMultiColorName('');
     setAddingPattern(false);
     setNewPatternName('');
     setProductModalOpen(true);
@@ -333,9 +415,61 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       note: product.note,
     });
     setProductError(null);
+    setProductConflict(null);
+    setSelectedColors([]);
     setAddingPattern(false);
     setNewPatternName('');
     setProductModalOpen(true);
+  }
+
+  function toggleMultiColor(color: string) {
+    setSelectedColors((prev) =>
+      prev.includes(color) ? prev.filter((c) => c !== color) : [...prev, color],
+    );
+  }
+
+  async function handleQuickAddMultiColor() {
+    const trimmed = newMultiColorName.trim();
+    if (!trimmed) return;
+    setMultiColorSaving(true);
+    setProductError(null);
+    try {
+      const added = await createColor(trimmed);
+      const updatedColors = await listColors();
+      setColors(updatedColors);
+      setSelectedColors((prev) =>
+        prev.includes(added) ? prev : [...prev, added],
+      );
+      setNewMultiColorName('');
+      setAddingMultiColor(false);
+    } catch (err) {
+      setProductError(getErrorMessage(err));
+    } finally {
+      setMultiColorSaving(false);
+    }
+  }
+
+  async function handleReloadLatestProduct() {
+    if (!editingProduct) return;
+    const latestFromConflict = productConflict?.latest ?? null;
+    const refreshed = await loadCatalog({ silent: true });
+    const latest =
+      refreshed?.prods.find((p) => p.id === editingProduct.id) ??
+      latestFromConflict;
+    if (latest) {
+      setEditingProduct(latest);
+      setProductForm({
+        product_code: latest.product_code,
+        pattern: latest.pattern,
+        name: latest.name,
+        unit_cost: latest.unit_cost !== null ? String(latest.unit_cost) : '',
+        sale_price: latest.sale_price !== null ? String(latest.sale_price) : '',
+        status: latest.status,
+        note: latest.note,
+      });
+    }
+    setProductConflict(null);
+    setProductError(null);
   }
 
   async function handleQuickAddPattern() {
@@ -344,7 +478,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     setPatternSaving(true);
     setProductError(null);
     try {
-      const added = await addPattern(trimmed);
+      const added = await createPattern(trimmed);
       const updatedPatterns = await listPatterns();
       setPatterns(updatedPatterns);
       setProductForm((prev) => ({ ...prev, pattern: added }));
@@ -360,6 +494,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
   async function handleSaveProduct(event: React.FormEvent) {
     event.preventDefault();
     setProductError(null);
+    setProductConflict(null);
 
     const code = productForm.product_code.trim();
     if (!code) {
@@ -377,11 +512,25 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       return;
     }
 
+    let thresholdNum = 5;
+    if (!editingProduct && selectedColors.length > 0) {
+      thresholdNum = Number(multiColorThreshold.trim());
+      if (!Number.isInteger(thresholdNum) || thresholdNum < 0) {
+        setProductError(
+          'จุดแจ้งเตือนสต็อกต่ำต้องเป็นจำนวนเต็มที่ไม่ติดลบ (0 ขึ้นไป)',
+        );
+        return;
+      }
+    }
+
     setProductSaving(true);
     try {
       let saved: ProductRow;
+      let createdSkuCount = 0;
+
       if (editingProduct) {
         saved = await updateProduct(editingProduct.id, {
+          version: editingProduct.version,
           product_code: code,
           pattern: productForm.pattern,
           name: productForm.name,
@@ -390,6 +539,22 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
           status: productForm.status,
           note: productForm.note,
         });
+      } else if (selectedColors.length > 0) {
+        const result = await createProductWithSkus({
+          product: {
+            product_code: code,
+            pattern: productForm.pattern,
+            name: productForm.name,
+            unit_cost: unitCost,
+            sale_price: salePrice,
+            status: productForm.status,
+            note: productForm.note,
+          },
+          colors: selectedColors,
+          low_stock_threshold: thresholdNum,
+        });
+        saved = result.product;
+        createdSkuCount = result.skus.length;
       } else {
         saved = await createProduct({
           product_code: code,
@@ -402,9 +567,6 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         });
       }
 
-      if (saved.unit_cost !== null) {
-        await syncUnitCostSnapshotsForProduct(saved.id);
-      }
       await reResolveAllUnresolvedLines();
 
       setProductModalOpen(false);
@@ -413,12 +575,21 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         type: 'success',
         text: editingProduct
           ? `อัปเดตสินค้า ${saved.product_code} (${saved.pattern}) เรียบร้อยแล้ว`
-          : `เพิ่มสินค้า ${saved.product_code} (${saved.pattern}) เรียบร้อยแล้ว`,
+          : createdSkuCount > 0
+            ? `เพิ่มสินค้า ${saved.product_code} (${saved.pattern}) พร้อม ${createdSkuCount} สี (Stock SKU) เรียบร้อยแล้ว`
+            : `เพิ่มสินค้า ${saved.product_code} (${saved.pattern}) เรียบร้อยแล้ว`,
       });
       await loadCatalog();
       onDataChanged?.();
     } catch (err) {
-      setProductError(mapCatalogError(err));
+      if (isVersionConflictError(err)) {
+        setProductConflict({
+          updatedByName: err.updatedByName,
+          latest: isProductRow(err.latest) ? err.latest : null,
+        });
+      } else {
+        setProductError(mapCatalogError(err));
+      }
     } finally {
       setProductSaving(false);
     }
@@ -427,12 +598,20 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
   async function handleToggleProductStatus(product: ProductRow) {
     const nextStatus: ProductStatus =
       product.status === 'active' ? 'inactive' : 'active';
+    setPageConflict(null);
     try {
-      await setProductStatus(product.id, nextStatus);
+      await updateProduct(product.id, {
+        status: nextStatus,
+        version: product.version,
+      });
       await loadCatalog();
       onDataChanged?.();
     } catch (err) {
-      setActionFeedback({ type: 'error', text: getErrorMessage(err) });
+      if (isVersionConflictError(err)) {
+        setPageConflict({ updatedByName: err.updatedByName });
+      } else {
+        setActionFeedback({ type: 'error', text: getErrorMessage(err) });
+      }
     }
   }
 
@@ -453,6 +632,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     });
     setSkuPendingFile(null);
     setSkuError(null);
+    setSkuConflict(null);
     setAddingColor(false);
     setNewColorName('');
     setSkuModalOpen(true);
@@ -471,9 +651,31 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     });
     setSkuPendingFile(null);
     setSkuError(null);
+    setSkuConflict(null);
     setAddingColor(false);
     setNewColorName('');
     setSkuModalOpen(true);
+  }
+
+  async function handleReloadLatestSku() {
+    if (!editingSku) return;
+    const latestFromConflict = skuConflict?.latest ?? null;
+    const refreshed = await loadCatalog({ silent: true });
+    const latest =
+      refreshed?.skus.find((s) => s.id === editingSku.id) ?? latestFromConflict;
+    if (latest) {
+      setEditingSku(latest);
+      setSkuForm({
+        color: latest.color,
+        is_custom_sku: Boolean(latest.is_custom_sku),
+        sku_code: latest.sku_code,
+        low_stock_threshold: String(latest.low_stock_threshold),
+        status: latest.status,
+        note: latest.note,
+      });
+    }
+    setSkuConflict(null);
+    setSkuError(null);
   }
 
   function handleToggleCustomSku(nextCustom: boolean) {
@@ -507,7 +709,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     setColorSaving(true);
     setSkuError(null);
     try {
-      const added = await addColor(trimmed);
+      const added = await createColor(trimmed);
       const updatedColors = await listColors();
       setColors(updatedColors);
       setSkuForm((prev) => ({ ...prev, color: added }));
@@ -524,6 +726,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     event.preventDefault();
     if (!skuModalProduct) return;
     setSkuError(null);
+    setSkuConflict(null);
 
     const colorValue = skuForm.color.trim();
     if (!colorValue) {
@@ -547,6 +750,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       let savedSku: StockSkuRow;
       if (editingSku) {
         savedSku = await updateStockSku(editingSku.id, {
+          version: editingSku.version,
           color: colorValue,
           is_custom_sku: skuForm.is_custom_sku,
           sku_code: skuForm.is_custom_sku ? skuForm.sku_code.trim() : undefined,
@@ -567,7 +771,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       }
 
       if (skuPendingFile) {
-        await uploadStockSkuImage(savedSku.id, skuPendingFile);
+        await uploadStockSkuImage(savedSku.id, skuPendingFile, savedSku.version);
         setImageVersions((prev) => ({
           ...prev,
           [savedSku.id]: Date.now(),
@@ -587,7 +791,14 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       await loadCatalog();
       onDataChanged?.();
     } catch (err) {
-      setSkuError(mapCatalogError(err));
+      if (isVersionConflictError(err)) {
+        setSkuConflict({
+          updatedByName: err.updatedByName,
+          latest: isStockSkuRow(err.latest) ? err.latest : null,
+        });
+      } else {
+        setSkuError(mapCatalogError(err));
+      }
     } finally {
       setSkuSaving(false);
     }
@@ -597,8 +808,9 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     if (!file) return;
     setUploadingSkuId(sku.id);
     setActionFeedback(null);
+    setPageConflict(null);
     try {
-      await uploadStockSkuImage(sku.id, file);
+      await uploadStockSkuImage(sku.id, file, sku.version);
       setImageVersions((prev) => ({ ...prev, [sku.id]: Date.now() }));
       setActionFeedback({
         type: 'success',
@@ -606,10 +818,14 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       });
       await loadCatalog();
     } catch (err) {
-      setActionFeedback({
-        type: 'error',
-        text: `อัปโหลดรูปภาพไม่สำเร็จ: ${getErrorMessage(err)}`,
-      });
+      if (isVersionConflictError(err)) {
+        setPageConflict({ updatedByName: err.updatedByName });
+      } else {
+        setActionFeedback({
+          type: 'error',
+          text: `อัปโหลดรูปภาพไม่สำเร็จ: ${getErrorMessage(err)}`,
+        });
+      }
     } finally {
       setUploadingSkuId(null);
       const input = fileInputRefs.current[sku.id];
@@ -620,10 +836,11 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
   async function handleConfirmRemovePhoto() {
     if (!confirmRemovePhotoSku || !confirmRemovePhotoSku.image_rel_path) return;
     setRemovingPhoto(true);
+    setPageConflict(null);
     try {
       await removeStockSkuImage(
         confirmRemovePhotoSku.id,
-        confirmRemovePhotoSku.image_rel_path,
+        confirmRemovePhotoSku.version,
       );
       setImageVersions((prev) => ({
         ...prev,
@@ -636,10 +853,15 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
       });
       await loadCatalog();
     } catch (err) {
-      setActionFeedback({
-        type: 'error',
-        text: `ลบรูปภาพไม่สำเร็จ: ${getErrorMessage(err)}`,
-      });
+      setConfirmRemovePhotoSku(null);
+      if (isVersionConflictError(err)) {
+        setPageConflict({ updatedByName: err.updatedByName });
+      } else {
+        setActionFeedback({
+          type: 'error',
+          text: `ลบรูปภาพไม่สำเร็จ: ${getErrorMessage(err)}`,
+        });
+      }
     } finally {
       setRemovingPhoto(false);
     }
@@ -652,7 +874,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     setAttrPatternSaving(true);
     setActionFeedback(null);
     try {
-      const added = await addPattern(trimmed);
+      const added = await createPattern(trimmed);
       setAttrNewPattern('');
       setActionFeedback({
         type: 'success',
@@ -676,7 +898,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
     setAttrColorSaving(true);
     setActionFeedback(null);
     try {
-      const added = await addColor(trimmed);
+      const added = await createColor(trimmed);
       setAttrNewColor('');
       setActionFeedback({
         type: 'success',
@@ -790,6 +1012,33 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         </div>
       )}
 
+      {pageConflict && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              ข้อมูลถูกแก้ไขโดย{' '}
+              <strong>{pageConflict.updatedByName ?? 'ผู้ใช้อื่น'}</strong>{' '}
+              ระหว่างที่คุณดำเนินการ กรุณาโหลดข้อมูลล่าสุดก่อนทำรายการอีกครั้ง
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPageConflict(null);
+              void loadCatalog();
+            }}
+            className="wb-btn-secondary shrink-0 px-3 py-1.5 text-xs"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reload Latest
+          </button>
+        </div>
+      )}
+
       {loadError && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
           ไม่สามารถโหลดข้อมูลสินค้าได้: {loadError}
@@ -892,7 +1141,6 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
                           product={product}
                           skus={skus}
                           isExpanded={isExpanded}
-                          appDataDir={appDataDir}
                           uploadingSkuId={uploadingSkuId}
                           imageVersions={imageVersions}
                           fileInputRefs={fileInputRefs}
@@ -1085,6 +1333,32 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         closeDisabled={productSaving}
       >
         <form onSubmit={(e) => void handleSaveProduct(e)} className="space-y-4">
+          {productConflict && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-950"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  สินค้านี้ถูกแก้ไขโดย{' '}
+                  <strong>
+                    {productConflict.updatedByName ?? 'ผู้ใช้อื่น'}
+                  </strong>{' '}
+                  แล้ว (Version Conflict) กรุณาโหลดข้อมูลล่าสุดก่อนบันทึกใหม่
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleReloadLatestProduct()}
+                className="wb-btn-secondary shrink-0 px-2.5 py-1 text-xs"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Reload Latest
+              </button>
+            </div>
+          )}
+
           {productError && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-800">
               {productError}
@@ -1264,6 +1538,144 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
             />
           </div>
 
+          {/* Quick Multi-Color Add (only when creating a new Product) */}
+          {!editingProduct && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                    <Palette className="h-3.5 w-3.5 text-slate-500" />
+                    <span>
+                      เพิ่มหลายสีพร้อมกัน (Quick Multi-Color Add)
+                    </span>
+                    {selectedColors.length > 0 && (
+                      <Badge variant="info">
+                        เลือก {selectedColors.length} สี
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    เลือกสีเพื่อสร้าง Product และ Stock SKU ทุกสีพร้อมกันในครั้งเดียว
+                    (หรือเว้นว่างเพื่อเพิ่มสีทีหลัง)
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  {colors.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedColors(
+                          selectedColors.length === colors.length
+                            ? []
+                            : [...colors],
+                        )
+                      }
+                      className="font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                    >
+                      {selectedColors.length === colors.length
+                        ? 'ล้างทั้งหมด'
+                        : 'เลือกทั้งหมด'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAddingMultiColor((v) => !v)}
+                    className="font-medium text-sky-700 hover:underline"
+                  >
+                    {addingMultiColor ? 'ยกเลิก' : '+ เพิ่มสี'}
+                  </button>
+                </div>
+              </div>
+
+              {addingMultiColor && (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newMultiColorName}
+                    onChange={(e) => setNewMultiColorName(e.target.value)}
+                    placeholder="ชื่อสีใหม่ เช่น ม่วง, ครีม"
+                    className="wb-input flex-1 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickAddMultiColor()}
+                    disabled={multiColorSaving || !newMultiColorName.trim()}
+                    className="wb-btn-primary px-3 py-1.5 text-xs"
+                  >
+                    {multiColorSaving ? '...' : 'เพิ่ม'}
+                  </button>
+                </div>
+              )}
+
+              {colors.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-3 text-center text-xs text-slate-500">
+                  ยังไม่มีสีมาตรฐานในระบบ กด &quot;+ เพิ่มสี&quot; ด้านบนเพื่อเพิ่มสี
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {colors.map((color) => {
+                    const checked = selectedColors.includes(color);
+                    return (
+                      <button
+                        key={color}
+                        type="button"
+                        aria-pressed={checked}
+                        onClick={() => toggleMultiColor(color)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                          checked
+                            ? 'border-[var(--wb-primary)] bg-[var(--wb-primary)] text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {checked && <Check className="h-3 w-3 shrink-0" />}
+                        <span>{color}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selectedColors.length > 0 && (
+                <div className="space-y-2 border-t border-slate-200/80 pt-2.5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="text-xs font-medium text-slate-700">
+                      จุดแจ้งเตือนสต็อกต่ำเริ่มต้น (ชิ้น):
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={multiColorThreshold}
+                      onChange={(e) => setMultiColorThreshold(e.target.value)}
+                      className="wb-input w-24 py-1 text-xs tabular-nums"
+                    />
+                  </div>
+                  {productForm.product_code.trim() && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        ตัวอย่างรหัส SKU ที่จะสร้าง ({selectedColors.length} รายการ):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedColors.map((color) => (
+                          <SkuCodePill
+                            key={color}
+                            skuCode={formatStandardSku(
+                              productForm.product_code.trim(),
+                              productForm.pattern,
+                              color,
+                            )}
+                            size="sm"
+                            copyable={false}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-4">
             <button
               type="button"
@@ -1278,7 +1690,11 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
               disabled={productSaving}
               className="wb-btn-primary"
             >
-              {productSaving ? 'กำลังบันทึก...' : 'บันทึกข้อมูลสินค้า'}
+              {productSaving
+                ? 'กำลังบันทึก...'
+                : !editingProduct && selectedColors.length > 0
+                  ? `บันทึกสินค้าและสร้าง ${selectedColors.length} สี`
+                  : 'บันทึกข้อมูลสินค้า'}
             </button>
           </div>
         </form>
@@ -1303,6 +1719,30 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         closeDisabled={skuSaving}
       >
         <form onSubmit={(e) => void handleSaveSku(e)} className="space-y-4">
+          {skuConflict && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-950"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  สีสินค้านี้ถูกแก้ไขโดย{' '}
+                  <strong>{skuConflict.updatedByName ?? 'ผู้ใช้อื่น'}</strong>{' '}
+                  แล้ว (Version Conflict) กรุณาโหลดข้อมูลล่าสุดก่อนบันทึกใหม่
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleReloadLatestSku()}
+                className="wb-btn-secondary shrink-0 px-2.5 py-1 text-xs"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Reload Latest
+              </button>
+            </div>
+          )}
+
           {skuError && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-800">
               {skuError}
@@ -1536,7 +1976,7 @@ export function CatalogPage({ onDataChanged }: CatalogPageProps) {
         title="ยืนยันการลบรูปภาพ"
         message={
           confirmRemovePhotoSku
-            ? `ต้องการลบรูปภาพของสี "${confirmRemovePhotoSku.color}" (${confirmRemovePhotoSku.sku_code}) ออกจากเครื่องใช่หรือไม่?`
+            ? `ต้องการลบรูปภาพของสี "${confirmRemovePhotoSku.color}" (${confirmRemovePhotoSku.sku_code}) ออกจากระบบใช่หรือไม่?`
             : ''
         }
         confirmLabel="ลบรูปภาพ"
@@ -1572,7 +2012,6 @@ interface ProductGroupRowsProps {
   product: ProductRow;
   skus: StockSkuRow[];
   isExpanded: boolean;
-  appDataDir: string | null;
   uploadingSkuId: number | null;
   imageVersions: Record<number, number>;
   fileInputRefs: React.MutableRefObject<Record<number, HTMLInputElement | null>>;
@@ -1589,7 +2028,6 @@ function ProductGroupRows({
   product,
   skus,
   isExpanded,
-  appDataDir,
   uploadingSkuId,
   imageVersions,
   fileInputRefs,
@@ -1733,7 +2171,6 @@ function ProductGroupRows({
                         <div className="flex items-center gap-3.5">
                           <SkuThumbnail
                             imageRelPath={sku.image_rel_path}
-                            appDataDir={appDataDir}
                             alt={`${product.product_code} ${product.pattern} ${sku.color}`}
                             size="lg"
                             cacheKey={imageVersions[sku.id]}
